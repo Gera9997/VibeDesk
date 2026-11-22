@@ -6,6 +6,8 @@ publish_new/
 publish_v2/
 publish_standalone/
 publish_standalone_v2/
+publish_silver/
+_archive/
 *.exe
 *.user
 *.userosscache

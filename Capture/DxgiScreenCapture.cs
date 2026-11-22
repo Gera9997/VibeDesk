@@ -136,8 +136,11 @@ namespace VibeDesk.Capture
                         return _reusableBitmap; // return last frame
                     }
 
-                    // On access lost (UAC / resolution change), reinitialize
-                    if (acquireResult.Code == unchecked((int)0x887A0026)) // DXGI_ERROR_ACCESS_LOST
+                    // On access lost (UAC / resolution change / screen lock / display sleep), reinitialize
+                    if (acquireResult.Code == unchecked((int)0x887A0026) || // DXGI_ERROR_ACCESS_LOST
+                        acquireResult.Code == unchecked((int)0x887A002B) || // DXGI_ERROR_SESSION_DISCONNECTED
+                        acquireResult.Code == unchecked((int)0x887A0005) || // DXGI_ERROR_DEVICE_REMOVED
+                        acquireResult.Code == unchecked((int)0x887A0007))   // DXGI_ERROR_DEVICE_RESET
                     {
                         Initialize();
                     }

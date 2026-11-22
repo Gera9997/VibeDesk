@@ -59,12 +59,16 @@ namespace VibeDesk.Capture
             catch
             {
                 // Fallback: Direct GDI DC copy
+                IntPtr hdcSrc = IntPtr.Zero;
+                IntPtr hdcDest = IntPtr.Zero;
+                IntPtr hBmp = IntPtr.Zero;
+                IntPtr hOld = IntPtr.Zero;
                 try
                 {
-                    IntPtr hdcSrc = Win32.GetDC(IntPtr.Zero);
-                    IntPtr hdcDest = Win32.CreateCompatibleDC(hdcSrc);
-                    IntPtr hBmp = Win32.CreateCompatibleBitmap(hdcSrc, ScreenWidth, ScreenHeight);
-                    IntPtr hOld = Win32.SelectObject(hdcDest, hBmp);
+                    hdcSrc = Win32.GetDC(IntPtr.Zero);
+                    hdcDest = Win32.CreateCompatibleDC(hdcSrc);
+                    hBmp = Win32.CreateCompatibleBitmap(hdcSrc, ScreenWidth, ScreenHeight);
+                    hOld = Win32.SelectObject(hdcDest, hBmp);
 
                     Win32.BitBlt(hdcDest, 0, 0, ScreenWidth, ScreenHeight, hdcSrc, MonitorLeft, MonitorTop, Win32.SRCCOPY);
 
@@ -74,15 +78,18 @@ namespace VibeDesk.Capture
                         g.DrawImage(captured, 0, 0, ScreenWidth, ScreenHeight);
                     }
 
-                    Win32.SelectObject(hdcDest, hOld);
-                    Win32.DeleteObject(hBmp);
-                    Win32.DeleteDC(hdcDest);
-                    Win32.ReleaseDC(IntPtr.Zero, hdcSrc);
                     return _reusableBitmap;
                 }
                 catch
                 {
                     return null;
+                }
+                finally
+                {
+                    if (hOld != IntPtr.Zero && hdcDest != IntPtr.Zero) Win32.SelectObject(hdcDest, hOld);
+                    if (hBmp != IntPtr.Zero) Win32.DeleteObject(hBmp);
+                    if (hdcDest != IntPtr.Zero) Win32.DeleteDC(hdcDest);
+                    if (hdcSrc != IntPtr.Zero) Win32.ReleaseDC(IntPtr.Zero, hdcSrc);
                 }
             }
         }

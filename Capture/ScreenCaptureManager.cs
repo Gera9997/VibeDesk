@@ -29,6 +29,7 @@ namespace VibeDesk.Capture
         public FullFrameTelemetry LastFullFrameV2Telemetry { get; private set; }
 
         private readonly StripeDirtyAndRefinementTracker _tracker = new(StripCount);
+        private readonly object _captureLock = new();
         private int _forceSweepIndex = 0;
         private volatile int _currentQuality = 60;
 
@@ -95,43 +96,46 @@ namespace VibeDesk.Capture
 
         public bool SwitchMonitor(int monitorIndex)
         {
-            try
+            lock (_captureLock)
             {
-                if (monitorIndex == CurrentMonitorIndex && _capturer != null) return true;
-
-                _capturer?.Dispose();
-
-                var dxgi = new DxgiScreenCapture(monitorIndex);
-                if (dxgi.Initialize())
+                try
                 {
-                    _capturer = dxgi;
+                    if (monitorIndex == CurrentMonitorIndex && _capturer != null) return true;
+
+                    _capturer?.Dispose();
+
+                    var dxgi = new DxgiScreenCapture(monitorIndex);
+                    if (dxgi.Initialize())
+                    {
+                        _capturer = dxgi;
+                    }
+                    else
+                    {
+                        dxgi.Dispose();
+                        var gdi = new GdiScreenCapture(monitorIndex);
+                        gdi.Initialize();
+                        _capturer = gdi;
+                    }
+
+                    CurrentMonitorIndex = _capturer.MonitorIndex;
+
+                    _workBitmap?.Dispose();
+                    _workGraphics?.Dispose();
+                    _workBitmapV2?.Dispose();
+                    _workBitmap = null;
+                    _workGraphics = null;
+                    _workBitmapV2 = null;
+
+                    _tracker.Reset();
+                    _forceSweepIndex = 0;
+
+                    InputSimulator.SetMonitorBounds(_capturer.MonitorLeft, _capturer.MonitorTop, _capturer.ScreenWidth, _capturer.ScreenHeight);
+                    return true;
                 }
-                else
+                catch
                 {
-                    dxgi.Dispose();
-                    var gdi = new GdiScreenCapture(monitorIndex);
-                    gdi.Initialize();
-                    _capturer = gdi;
+                    return false;
                 }
-
-                CurrentMonitorIndex = _capturer.MonitorIndex;
-
-                _workBitmap?.Dispose();
-                _workGraphics?.Dispose();
-                _workBitmapV2?.Dispose();
-                _workBitmap = null;
-                _workGraphics = null;
-                _workBitmapV2 = null;
-
-                _tracker.Reset();
-                _forceSweepIndex = 0;
-
-                InputSimulator.SetMonitorBounds(_capturer.MonitorLeft, _capturer.MonitorTop, _capturer.ScreenWidth, _capturer.ScreenHeight);
-                return true;
-            }
-            catch
-            {
-                return false;
             }
         }
 
@@ -162,19 +166,21 @@ namespace VibeDesk.Capture
         /// </summary>
         public unsafe List<byte[]>? CaptureDirtyStrips(bool forceAll = false)
         {
-            Bitmap? bmp = _capturer.Capture();
-            if (bmp == null)
+            lock (_captureLock)
             {
-                if (_capturer is DxgiScreenCapture)
+                Bitmap? bmp = _capturer.Capture();
+                if (bmp == null)
                 {
-                    _capturer.Dispose();
-                    var gdi = new GdiScreenCapture();
-                    gdi.Initialize();
-                    _capturer = gdi;
-                    bmp = _capturer.Capture();
+                    if (_capturer is DxgiScreenCapture)
+                    {
+                        _capturer.Dispose();
+                        var gdi = new GdiScreenCapture(CurrentMonitorIndex);
+                        gdi.Initialize();
+                        _capturer = gdi;
+                        bmp = _capturer.Capture();
+                    }
+                    if (bmp == null) return null;
                 }
-                if (bmp == null) return null;
-            }
 
             if (!forceAll && !_capturer.HasNewFrame)
             {
@@ -281,24 +287,27 @@ namespace VibeDesk.Capture
             }
 
             return dirtyList;
+            }
         }
 
         public byte[]? CaptureFullFrame(bool forceFrame = false, bool includeTelemetry = false, uint frameId = 0, int qualityOverride = -1)
         {
-            long t0 = Stopwatch.GetTimestamp();
-            Bitmap? bmp = _capturer.Capture();
-            if (bmp == null)
+            lock (_captureLock)
             {
-                if (_capturer is DxgiScreenCapture)
+                long t0 = Stopwatch.GetTimestamp();
+                Bitmap? bmp = _capturer.Capture();
+                if (bmp == null)
                 {
-                    _capturer.Dispose();
-                    var gdi = new GdiScreenCapture();
-                    gdi.Initialize();
-                    _capturer = gdi;
-                    bmp = _capturer.Capture();
+                    if (_capturer is DxgiScreenCapture)
+                    {
+                        _capturer.Dispose();
+                        var gdi = new GdiScreenCapture(CurrentMonitorIndex);
+                        gdi.Initialize();
+                        _capturer = gdi;
+                        bmp = _capturer.Capture();
+                    }
+                    if (bmp == null) return null;
                 }
-                if (bmp == null) return null;
-            }
 
             if (!forceFrame && !_capturer.HasNewFrame)
             {
@@ -412,6 +421,7 @@ namespace VibeDesk.Capture
                 }
             }
         }
+        }
 
         public static unsafe void FastBilinearScaleRgb32(
             byte* srcBase, int srcW, int srcH, int srcStride,
@@ -492,20 +502,22 @@ namespace VibeDesk.Capture
         /// </summary>
         public unsafe byte[]? CaptureFullFrameV2(bool forceFrame = false, bool includeTelemetry = false, uint frameId = 0, int qualityOverride = -1)
         {
-            long t0 = Stopwatch.GetTimestamp();
-            Bitmap? bmp = _capturer.Capture();
-            if (bmp == null)
+            lock (_captureLock)
             {
-                if (_capturer is DxgiScreenCapture)
+                long t0 = Stopwatch.GetTimestamp();
+                Bitmap? bmp = _capturer.Capture();
+                if (bmp == null)
                 {
-                    _capturer.Dispose();
-                    var gdi = new GdiScreenCapture();
-                    gdi.Initialize();
-                    _capturer = gdi;
-                    bmp = _capturer.Capture();
+                    if (_capturer is DxgiScreenCapture)
+                    {
+                        _capturer.Dispose();
+                        var gdi = new GdiScreenCapture(CurrentMonitorIndex);
+                        gdi.Initialize();
+                        _capturer = gdi;
+                        bmp = _capturer.Capture();
+                    }
+                    if (bmp == null) return null;
                 }
-                if (bmp == null) return null;
-            }
 
             if (!forceFrame && !_capturer.HasNewFrame)
             {
@@ -625,14 +637,18 @@ namespace VibeDesk.Capture
                 }
             }
         }
+        }
 
         public byte[]? CaptureAndEncode(bool forceFrame = false)
         {
-            Bitmap? bmp = _capturer.Capture();
-            if (bmp == null) return null;
-            _compressionStream.SetLength(0);
-            bmp.Save(_compressionStream, _jpegCodec, _encoderParams);
-            return _compressionStream.ToArray();
+            lock (_captureLock)
+            {
+                Bitmap? bmp = _capturer.Capture();
+                if (bmp == null) return null;
+                _compressionStream.SetLength(0);
+                bmp.Save(_compressionStream, _jpegCodec, _encoderParams);
+                return _compressionStream.ToArray();
+            }
         }
 
         private static void DrawCursor(Bitmap bmp)
@@ -669,16 +685,19 @@ namespace VibeDesk.Capture
 
         public void Dispose()
         {
-            _workGraphics?.Dispose();
-            _workBitmap?.Dispose();
-            _workBitmapV2?.Dispose();
-            _capturer.Dispose();
-            _encoderParams.Dispose();
-            _compressionStream.Dispose();
-            _compressionStreamV2.Dispose();
-            for (int i = 0; i < StripCount; i++)
+            lock (_captureLock)
             {
-                _stripStreams[i]?.Dispose();
+                _workGraphics?.Dispose();
+                _workBitmap?.Dispose();
+                _workBitmapV2?.Dispose();
+                _capturer.Dispose();
+                _encoderParams.Dispose();
+                _compressionStream.Dispose();
+                _compressionStreamV2.Dispose();
+                for (int i = 0; i < StripCount; i++)
+                {
+                    _stripStreams[i]?.Dispose();
+                }
             }
         }
     }
