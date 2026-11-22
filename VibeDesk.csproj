@@ -10,6 +10,9 @@
     <Version>1.7.2</Version>
     <ApplicationIcon>Assets\icon.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Отключаем дублирующий AssemblyInfo из временной WPF-сборки -->
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
   </PropertyGroup>
 
   <ItemGroup>
@@ -31,6 +34,12 @@
     <Compile Remove="VibeDesk.Tests\**" />
     <EmbeddedResource Remove="VibeDesk.Tests\**" />
     <None Remove="VibeDesk.Tests\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Remove="VibeWatchdog\**" />
+    <EmbeddedResource Remove="VibeWatchdog\**" />
+    <None Remove="VibeWatchdog\**" />
   </ItemGroup>
 
 </Project>

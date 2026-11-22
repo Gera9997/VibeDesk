@@ -28,7 +28,7 @@ jobs:
       - name: Run Automated Tests
         run: dotnet test VibeDesk.Tests/VibeDesk.Tests.csproj -c Release
 
-      - name: Publish Single-File Executable
+      - name: Publish VibeDesk (Single-File)
         run: >
           dotnet publish VibeDesk.csproj
           -c Release
@@ -38,13 +38,25 @@ jobs:
           -p:IncludeNativeLibrariesForSelfExtract=true
           -o ./publish
 
-      - name: Create GitHub Release and Upload Binary
+      - name: Publish VibeWatchdog (Single-File)
+        run: >
+          dotnet publish VibeWatchdog/VibeWatchdog.csproj
+          -c Release
+          -r win-x64
+          --self-contained true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -o ./publish
+
+      - name: Create GitHub Release and Upload Binaries
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
         with:
           name: VibeDesk ${{ github.ref_name }}
           draft: false
           prerelease: false
-          files: ./publish/VibeDesk.exe
+          files: |
+            ./publish/VibeDesk.exe
+            ./publish/VibeWatchdog.exe
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
