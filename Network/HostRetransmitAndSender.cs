@@ -6,6 +6,7 @@ using System.Threading;
 using LiteNetLib;
 using VibeDesk.Native;
 using VibeDesk.Network.Protocol;
+using VibeDesk.Security;
 
 namespace VibeDesk.Network
 {
@@ -48,7 +49,8 @@ namespace VibeDesk.Network
             ushort stripeHeight,
             ReadOnlySpan<byte> compressedJpeg,
             ref long bytesSentCounter,
-            ref double tokenBucket)
+            ref double tokenBucket,
+            SessionCrypto? crypto = null)
         {
             int maxPayload = ProtocolConstants.MaxChunkPayloadSize;
             int headerSize = ProtocolConstants.VideoHeaderSize;
@@ -88,7 +90,7 @@ namespace VibeDesk.Network
 
                     int totalPacketLen = headerSize + len;
 
-                    // Сохраняем в кольцевой буфер для мгновенного ответа на NACK
+                    // Сохраняем plaintext в кольцевой буфер для перешифровки со свежим счётчиком при NACK
                     CacheSentPacket(frameId, i, packetBuffer.AsSpan(0, totalPacketLen));
 
                     // Обновляем XOR-паритет
@@ -103,9 +105,19 @@ namespace VibeDesk.Network
                         Thread.SpinWait(200);
                     }
 
-                    peer.Send(packetBuffer, 0, totalPacketLen, DeliveryMethod.Unreliable);
-                    bytesSentCounter += totalPacketLen;
-                    tokenBucket -= totalPacketLen;
+                    if (crypto != null)
+                    {
+                        byte[] encrypted = crypto.Encrypt(packetBuffer.AsSpan(0, totalPacketLen), isReliable: false);
+                        peer.Send(encrypted, DeliveryMethod.Unreliable);
+                        bytesSentCounter += encrypted.Length;
+                        tokenBucket -= encrypted.Length;
+                    }
+                    else
+                    {
+                        peer.Send(packetBuffer, 0, totalPacketLen, DeliveryMethod.Unreliable);
+                        bytesSentCounter += totalPacketLen;
+                        tokenBucket -= totalPacketLen;
+                    }
                 }
 
                 // Отправляем 1 пакет XOR-паритета (2 байта длины последнего чанка + XOR данные)
@@ -128,9 +140,19 @@ namespace VibeDesk.Network
                         BinaryPrimitives.WriteUInt16LittleEndian(xorPacket.AsSpan(headerSize, 2), (ushort)lastChunkLen);
                         xorAccumulator.AsSpan(0, maxPayload).CopyTo(xorPacket.AsSpan(headerSize + 2, maxPayload));
 
-                        peer.Send(xorPacket, 0, xorPacketLen, DeliveryMethod.Unreliable);
-                        bytesSentCounter += xorPacketLen;
-                        tokenBucket -= xorPacketLen;
+                        if (crypto != null)
+                        {
+                            byte[] encryptedXor = crypto.Encrypt(xorPacket.AsSpan(0, xorPacketLen), isReliable: false);
+                            peer.Send(encryptedXor, DeliveryMethod.Unreliable);
+                            bytesSentCounter += encryptedXor.Length;
+                            tokenBucket -= encryptedXor.Length;
+                        }
+                        else
+                        {
+                            peer.Send(xorPacket, 0, xorPacketLen, DeliveryMethod.Unreliable);
+                            bytesSentCounter += xorPacketLen;
+                            tokenBucket -= xorPacketLen;
+                        }
                     }
                     finally
                     {
@@ -149,7 +171,7 @@ namespace VibeDesk.Network
         }
 
         // Вызывается в VibeHost при получении пакета PacketType.VideoNack от клиента
-        public void HandleNackRequest(NetPeer peer, uint frameId, ReadOnlySpan<ushort> missingChunkIndices)
+        public void HandleNackRequest(NetPeer peer, uint frameId, ReadOnlySpan<ushort> missingChunkIndices, SessionCrypto? crypto = null)
         {
             foreach (ushort missingIdx in missingChunkIndices)
             {
@@ -160,7 +182,15 @@ namespace VibeDesk.Network
                         ref var entry = ref _ringBuffer[i];
                         if (entry.FrameId == frameId && entry.ChunkIndex == missingIdx && entry.Length > 0)
                         {
-                            peer.Send(entry.Data, 0, entry.Length, DeliveryMethod.Unreliable);
+                            if (crypto != null)
+                            {
+                                byte[] encrypted = crypto.Encrypt(entry.Data.AsSpan(0, entry.Length), isReliable: false);
+                                peer.Send(encrypted, DeliveryMethod.Unreliable);
+                            }
+                            else
+                            {
+                                peer.Send(entry.Data, 0, entry.Length, DeliveryMethod.Unreliable);
+                            }
                             break;
                         }
                     }

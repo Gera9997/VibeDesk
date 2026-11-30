@@ -3,9 +3,11 @@ using System.Collections.Generic;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using VibeDesk.Security;
 
 namespace VibeDesk.Network.P2P
 {
@@ -14,13 +16,73 @@ namespace VibeDesk.Network.P2P
         public const int DefaultHostPort = 15890;
 
         /// <summary>
-        /// Sends UDP broadcast discovery packets on the local network to locate the VibeDesk host with targetId.
-        /// Returns host IPEndPoint if discovered within timeoutMs, or null.
+        /// Builds a signed VIBE_RESP payload authenticating the host's identity and port against the client's challenge nonce.
+        /// </summary>
+        public static string CreateSignedResponse(DeviceIdentity identity, int port, string challengeNonce)
+        {
+            string signedBody = $"{identity.VibeId}:{port}:{challengeNonce}";
+            byte[] sig = identity.Sign(Encoding.UTF8.GetBytes(signedBody));
+            return $"VIBE_RESP:{identity.VibeId}:{port}:{identity.PublicKeyBase64}:{Convert.ToBase64String(sig)}";
+        }
+
+        /// <summary>
+        /// Verifies a VIBE_RESP response against expected targetId and challengeNonce.
+        /// </summary>
+        public static bool TryVerifyResponse(string resp, string expectedTargetId, string challengeNonce, out int port, out byte[]? hostPublicKey)
+        {
+            port = DefaultHostPort;
+            hostPublicKey = null;
+            if (string.IsNullOrWhiteSpace(resp)) return false;
+
+            string normTarget = DeviceIdentity.NormalizeVibeId(expectedTargetId);
+            var parts = resp.Split(':');
+            // Signed format: VIBE_RESP:{targetId}:{port}:{pubKeyB64}:{sigB64}
+            if (parts.Length < 5 || parts[0] != "VIBE_RESP")
+                return false;
+
+            if (!string.Equals(DeviceIdentity.NormalizeVibeId(parts[1]), normTarget, StringComparison.Ordinal))
+                return false;
+
+            if (!int.TryParse(parts[2], out int parsedPort) || parsedPort <= 0 || parsedPort > 65535)
+                return false;
+
+            try
+            {
+                byte[] pubKey = Convert.FromBase64String(parts[3]);
+                byte[] sig = Convert.FromBase64String(parts[4]);
+
+                if (pubKey.Length != DeviceIdentity.PublicKeySize || sig.Length != DeviceIdentity.SignatureSize)
+                    return false;
+
+                if (!string.Equals(DeviceIdentity.DeriveVibeId(pubKey), normTarget, StringComparison.Ordinal))
+                    return false;
+
+                string signedBody = $"{parts[1]}:{parsedPort}:{challengeNonce}";
+                if (!DeviceIdentity.Verify(pubKey, Encoding.UTF8.GetBytes(signedBody), sig))
+                    return false;
+
+                port = parsedPort;
+                hostPublicKey = pubKey;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Sends UDP broadcast discovery packets on the local network with a random challenge nonce
+        /// and verifies the host's Ed25519 signature before trusting the endpoint.
         /// </summary>
         public static async Task<IPEndPoint?> DiscoverHostAsync(string targetId, string? localIp = null, int timeoutMs = 1500)
         {
             if (string.IsNullOrWhiteSpace(targetId)) return null;
-            targetId = targetId.Trim().Replace(" ", "");
+            targetId = DeviceIdentity.NormalizeVibeId(targetId);
+
+            byte[] nonceBytes = new byte[16];
+            RandomNumberGenerator.Fill(nonceBytes);
+            string challengeNonce = Convert.ToHexString(nonceBytes);
 
             UdpClient udp;
             try
@@ -46,7 +108,7 @@ namespace VibeDesk.Network.P2P
                     udp.EnableBroadcast = true;
                     udp.Client.ReceiveTimeout = timeoutMs;
 
-                    byte[] queryData = Encoding.UTF8.GetBytes($"VIBE_DISC:{targetId}");
+                    byte[] queryData = Encoding.UTF8.GetBytes($"VIBE_DISC:{targetId}:{challengeNonce}");
 
                     var targets = GetBroadcastEndpoints(DefaultHostPort, localIp);
 
@@ -64,27 +126,21 @@ namespace VibeDesk.Network.P2P
                         await Task.Delay(40);
                     }
 
-                var cts = new CancellationTokenSource(timeoutMs);
-                var receiveTask = udp.ReceiveAsync();
-                var completedTask = await Task.WhenAny(receiveTask, Task.Delay(timeoutMs, cts.Token));
-
-                if (completedTask == receiveTask)
-                {
-                    var result = receiveTask.Result;
-                    string resp = Encoding.UTF8.GetString(result.Buffer);
-                    
-                    // Format: VIBE_RESP:targetId:port
-                    if (resp.StartsWith($"VIBE_RESP:{targetId}"))
+                    using var cts = new CancellationTokenSource(timeoutMs);
+                    while (!cts.Token.IsCancellationRequested)
                     {
-                        var parts = resp.Split(':');
-                        int port = DefaultHostPort;
-                        if (parts.Length >= 3 && int.TryParse(parts[2], out int p))
+                        var receiveTask = udp.ReceiveAsync();
+                        var completedTask = await Task.WhenAny(receiveTask, Task.Delay(timeoutMs, cts.Token));
+                        if (completedTask != receiveTask) break;
+
+                        var result = receiveTask.Result;
+                        string resp = Encoding.UTF8.GetString(result.Buffer);
+
+                        if (TryVerifyResponse(resp, targetId, challengeNonce, out int port, out _))
                         {
-                            port = p;
+                            return new IPEndPoint(result.RemoteEndPoint.Address, port);
                         }
-                        return new IPEndPoint(result.RemoteEndPoint.Address, port);
                     }
-                }
                 }
                 catch
                 {

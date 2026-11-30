@@ -18,6 +18,8 @@ using System.Windows.Media.Imaging;
 using VibeDesk.Native;
 using VibeDesk.Network;
 using VibeDesk.Network.P2P;
+using VibeDesk.Network.Protocol;
+using VibeDesk.Security;
 using VibeDesk.UI;
 using VibeDesk.Update;
 
@@ -111,9 +113,11 @@ namespace VibeDesk
             null => "Проверка доступности хоста..."
         };
 
-        public string FormattedId => DeviceId.Length == 6
-            ? $"{DeviceId[..3]} {DeviceId[3..]}"
-            : DeviceId;
+        public string FormattedId => DeviceIdentity.IsValidVibeId(DeviceId)
+            ? DeviceIdentity.FormatVibeId(DeviceId)
+            : DeviceId.Length == 6
+                ? $"{DeviceId[..3]} {DeviceId[3..]}"
+                : DeviceId;
 
         public string DisplayName => string.IsNullOrWhiteSpace(Alias) ? FormattedId : Alias;
 
@@ -193,11 +197,15 @@ namespace VibeDesk
 
     public partial class MainWindow : Window
     {
+        private readonly DeviceIdentity _identity;
+        private readonly SecurityStore _securityStore;
+        private readonly SecurityRateLimiter _rateLimiter;
         private readonly string _myDeviceId;
         private readonly VibeHost _host;
         private readonly P2PSignaling _signaling;
         private readonly UpdateManager _updateManager = new("Gera9997", "VibeDesk");
         private UpdateInfo? _latestUpdateInfo;
+        private SessionStatusBanner? _sessionBanner;
 
         private IPEndPoint? _myPublicEndPoint;
         private IPEndPoint? _physicalPublicEndPoint;
@@ -221,13 +229,51 @@ namespace VibeDesk
             TxtFooterVersion.Text = $"VibeDesk {AppVersion.FullTitle}";
             UpdateManager.CleanupLeftoverBackup();
 
+            _identity = DeviceIdentity.LoadOrCreate();
+            _securityStore = new SecurityStore();
+            _rateLimiter = new SecurityRateLimiter();
+            _myDeviceId = _identity.VibeId;
+            TxtMyId.Text = _identity.FormattedVibeId;
+
             LoadRecentConnections();
 
-            _myDeviceId = GetOrCreateDeviceId();
-            TxtMyId.Text = FormatId(_myDeviceId);
+            _host = new VibeHost(VibeHost.DefaultPort, _identity, _securityStore, _rateLimiter);
+            _signaling = new P2PSignaling(_identity);
+            if (!string.IsNullOrWhiteSpace(_securityStore.CustomSignalingHost))
+            {
+                _signaling.ConfigureCustomBroker(_securityStore.CustomSignalingHost, _securityStore.CustomSignalingPort, _securityStore.CustomSignalingUseTls);
+            }
 
-            _host = new VibeHost(VibeHost.DefaultPort);
-            _signaling = new P2PSignaling();
+            _host.AuthorizationHandler = prompt =>
+                Dispatcher.InvokeAsync(() => new ConnectionApprovalWindow(prompt).ShowApprovalDialog()).Task;
+
+            _host.OnSessionAuthenticated += (clientId, sas, viewOnly) =>
+            {
+                Dispatcher.InvokeAsync(() =>
+                {
+                    _sessionBanner?.CloseBanner();
+                    _sessionBanner = new SessionStatusBanner(clientId, sas, viewOnly, () => _host.ForceDisconnectClient());
+                    _sessionBanner.Show();
+                });
+            };
+
+            _host.OnSessionEnded += () =>
+            {
+                Dispatcher.InvokeAsync(() =>
+                {
+                    _sessionBanner?.CloseBanner();
+                    _sessionBanner = null;
+                });
+            };
+
+            _host.OnSecurityAlert += alert =>
+            {
+                Dispatcher.InvokeAsync(() =>
+                {
+                    AppendLog(alert);
+                    VibeMessageBox.Show(this, alert, "Безопасность", MessageBoxButton.OK, MessageBoxImage.Warning);
+                });
+            };
 
             _host.OnPunchReceived += ep =>
             {
@@ -336,6 +382,7 @@ namespace VibeDesk
         {
             try
             {
+                _sessionBanner?.CloseBanner();
                 VibeDesk.Native.Win32.AllowSleep();
                 Task.Run(() =>
                 {
@@ -350,42 +397,7 @@ namespace VibeDesk
             }
         }
 
-        private string GetOrCreateDeviceId()
-        {
-            try
-            {
-                string appData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VibeDesk");
-                Directory.CreateDirectory(appData);
-                string idFile = Path.Combine(appData, "device_id.txt");
-
-                if (File.Exists(idFile))
-                {
-                    string savedId = File.ReadAllText(idFile).Trim();
-                    if (savedId.Length == 6 && int.TryParse(savedId, out _))
-                    {
-                        return savedId;
-                    }
-                }
-
-                int randomId = new Random().Next(100000, 999999);
-                string newId = randomId.ToString();
-                File.WriteAllText(idFile, newId);
-                return newId;
-            }
-            catch
-            {
-                return (Math.Abs(Environment.MachineName.GetHashCode()) % 900000 + 100000).ToString();
-            }
-        }
-
-        private static string FormatId(string id)
-        {
-            if (id.Length == 6)
-            {
-                return $"{id.Substring(0, 3)} {id.Substring(3, 3)}";
-            }
-            return id;
-        }
+        private static string FormatId(string id) => DeviceIdentity.FormatVibeId(id);
 
         private void FindRealLocalIp()
         {
@@ -596,10 +608,17 @@ namespace VibeDesk
                     catch { }
                 }
 
-                // If this is merely a background availability probe, return online status immediately
-                // without starting a continuous UDP punch storm or logging session request spam
+                // Disable anonymous IsProbe: respond ONLY to trusted devices or known peers with valid signed identity
                 if (clientReq.IsProbe)
                 {
+                    string reqNormId = DeviceIdentity.NormalizeVibeId(clientReq.DeviceId);
+                    bool knownPeer = _securityStore.IsTrustedBase64(clientReq.IdentityPublicKeyBase64) ||
+                                     _recentConnections.Any(r => DeviceIdentity.NormalizeVibeId(r.DeviceId) == reqNormId);
+                    if (!knownPeer)
+                    {
+                        return null;
+                    }
+
                     return new PeerEndpointInfo
                     {
                         DeviceId = _myDeviceId,
@@ -613,14 +632,21 @@ namespace VibeDesk
                     };
                 }
 
+                // Host MQTT Rate Limiting (max 5 req/min globally, 2 req/min per ClientId)
+                if (!_rateLimiter.TryAllowSignalingRequest(clientReq.DeviceId))
+                {
+                    _ = Dispatcher.InvokeAsync(() => AppendLog($"🛡️ [RateLimit] Отклонён частый запрос сигналинга от ID {FormatId(clientReq.DeviceId)}."));
+                    return null;
+                }
+
                 _ = Dispatcher.InvokeAsync(() =>
                 {
-                    AppendLog($"📩 Получен запрос на сеанс от пира ID {clientReq.DeviceId}");
+                    AppendLog($"📩 Получен подписанный запрос на сеанс от пира ID {FormatId(clientReq.DeviceId)}");
                     AppendLog($"   -> Клиент локальный IP: {clientReq.LocalIp}:{clientReq.LocalPort}");
                     AppendLog($"   -> Клиент публичный IP: {clientReq.PublicIp}:{clientReq.PublicPort}");
                 });
 
-                // Host punches UDP packets continuously for 8 seconds towards client to keep router NAT pinholes open!
+                // Host punches UDP packets continuously for 8 seconds towards client (capped at max 2 concurrent punch loops!)
                 var punchTargets = new List<IPEndPoint>();
                 if (IPAddress.TryParse(clientReq.PhysicalPublicIp, out var clientPhysIp) && clientReq.PhysicalPublicPort > 0)
                 {
@@ -642,20 +668,33 @@ namespace VibeDesk
                     punchTargets.Add(new IPEndPoint(clientLocIp, clientReq.LocalPort));
                 }
 
-                _ = Task.Run(async () =>
+                if (_rateLimiter.TryAcquirePunchSlot())
                 {
-                    using var punchCts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-                    while (!punchCts.Token.IsCancellationRequested && !_host.HasClient)
+                    _ = Task.Run(async () =>
                     {
-                        foreach (var target in punchTargets)
+                        try
                         {
-                            _host.PunchNat(target);
+                            using var punchCts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                            while (!punchCts.Token.IsCancellationRequested && !_host.HasClient)
+                            {
+                                foreach (var target in punchTargets)
+                                {
+                                    _host.PunchNat(target);
+                                }
+                                try { await Task.Delay(70, punchCts.Token); } catch { break; }
+                            }
                         }
-                        try { await Task.Delay(70, punchCts.Token); } catch { break; }
-                    }
-                });
-
-                _ = Dispatcher.InvokeAsync(() => AppendLog($"🥊 [Хост] Запущен непрерывный встречный UDP-punch по адресам клиента ({punchTargets.Count} эндпоинтов)..."));
+                        finally
+                        {
+                            _rateLimiter.ReleasePunchSlot();
+                        }
+                    });
+                    _ = Dispatcher.InvokeAsync(() => AppendLog($"🥊 [Хост] Запущен встречный UDP-punch по адресам клиента ({punchTargets.Count} эндпоинтов)..."));
+                }
+                else
+                {
+                    _ = Dispatcher.InvokeAsync(() => AppendLog("🛡️ [RateLimit] Достигнут лимит одновременных UDP-punch сессий."));
+                }
 
                 // ★ Фаза 2: Свежий STUN через активный сокет хоста — узнаём АКТУАЛЬНЫЙ внешний IP:порт
                 var freshStunEp = await _host.QueryStunOverActiveSocketAsync(timeoutMs: 1200);
@@ -718,12 +757,13 @@ namespace VibeDesk
 
         private async void BtnConnect_Click(object sender, RoutedEventArgs e)
         {
-            string target = TxtRemoteAddress.Text.Trim().Replace(" ", "");
+            string target = TxtRemoteAddress.Text.Trim();
             await ConnectToTargetAsync(target);
         }
 
         private async Task ConnectToTargetAsync(string target)
         {
+            target = (target ?? string.Empty).Trim();
             if (string.IsNullOrEmpty(target))
             {
                 VibeMessageBox.Show(this, "Введите Vibe ID или IP:Порт для подключения.", "VibeDesk", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -734,16 +774,19 @@ namespace VibeDesk
 
             BtnConnect.IsEnabled = false;
             _lastPunchReceivedFrom = null;
-            AppendLog($"\n--- Запуск подключения к: {target} ---");
+            string normalizedId = DeviceIdentity.NormalizeVibeId(target);
+            bool isCryptoId = DeviceIdentity.IsValidVibeId(normalizedId);
+            AppendLog($"\n--- Запуск подключения к: {(isCryptoId ? FormatId(normalizedId) : target)} ---");
 
             try
             {
-                string connectIp = target;
+                string connectIp = target.Replace(" ", "");
                 int connectPort = VibeHost.DefaultPort;
 
-                // Scenario A: 6-digit Vibe ID
-                if (target.Length == 6 && int.TryParse(target, out _))
+                // Scenario A: 9-char cryptographic Base32 Vibe ID (XXX-XXX-XXX)
+                if (isCryptoId)
                 {
+                    target = normalizedId;
                     AppendLog($"🔎 Поиск хоста {FormatId(target)} в локальной сети (LAN) и через глобальные серверы...");
 
                     // 1. Обновляем локальный IP на случай смены сети (Wi-Fi <-> Hotspot)
@@ -756,13 +799,16 @@ namespace VibeDesk
                         AppendLog($"🌐 [STUN Клиент] {clientStunMsg}");
                     }
 
-                    // 3. Запускаем клиентский сокет на порту 15891
-                    var client = new VibeClient();
+                    // 3. Запускаем защищённый клиентский сокет на порту 15891
+                    var client = new VibeClient(_identity);
+                    client.ExpectedHostVibeId = target;
                     client.InterfaceIndex = _myInterfaceIndex;
                     client.Start(VibeClient.DefaultClientPort, bindIp: _myLocalIp);
                     client.OnStatusChanged += status => Dispatcher.InvokeAsync(() => AppendLog($"[Клиент] {status}"));
                     client.OnPunchReceived += ep => _lastPunchReceivedFrom = ep;
                     client.OnPunchAckReceived += ep => _lastPunchReceivedFrom = ep;
+                    client.OnMitmWarning += warn => Dispatcher.InvokeAsync(() =>
+                        VibeMessageBox.Show(this, warn, "Предупреждение безопасности", MessageBoxButton.OK, MessageBoxImage.Error));
 
                     int clientLocalPort = client.LocalPort;
                     string clientPubIp = clientStunEp?.Address.ToString() ?? (_physicalPublicEndPoint?.Address.ToString() ?? (_myPublicEndPoint?.Address.ToString() ?? ""));
@@ -777,10 +823,9 @@ namespace VibeDesk
                         }
                     }
 
-                    // 1. Concurrent FAST LAN Discovery (UDP Broadcast on home network, bound to real physical adapter)
+                    // 1. Concurrent FAST Signed LAN Discovery
                     var lanDiscoveryTask = LanDiscovery.DiscoverHostAsync(target, _myLocalIp, timeoutMs: 1500);
 
-                    // Check LAN Discovery first (instant 1-20ms in local Wi-Fi)
                     var lanEp = await lanDiscoveryTask;
                     if (lanEp != null)
                     {
@@ -789,14 +834,8 @@ namespace VibeDesk
                         bool lanConnected = await TryConnectAsync(client, lanEp.Address.ToString(), lanEp.Port, timeoutMs: 3500);
                         if (lanConnected)
                         {
-                            AppendLog($"⚡ Успешно подключено напрямую по локальной сети к {lanEp}!");
-                            AddRecentConnection(target);
-                            Dispatcher.Invoke(() =>
-                            {
-                                var sessionWindow = new RemoteSessionWindow(client, target) { Owner = this };
-                                sessionWindow.Closed += (s, ev) => Dispatcher.InvokeAsync(LoadRecentConnections);
-                                sessionWindow.Show();
-                            });
+                            AppendLog($"⚡ Канал по локальной сети открыт ({lanEp})!");
+                            await CompleteClientAuthAndOpenSessionAsync(client, target);
                             return;
                         }
                         else
@@ -821,12 +860,11 @@ namespace VibeDesk
                         LocalPort = clientLocalPort
                     };
 
-                    AppendLog($"📤 Запрос хосту через глобальную сеть (клиентский сокет: {clientPubIp}:{clientPubPort})...");
+                    AppendLog($"📤 Запрос хосту через защищённый сигналинг (клиентский сокет: {clientPubIp}:{clientPubPort})...");
                     var hostInfo = await _signaling.RequestHostEndpointsAsync(target, myInfo, timeoutMs: 7000);
 
                     if (hostInfo == null)
                     {
-                        // Rescue: если сигнальный ответ через брокер задержался, но в наш сокет УЖЕ прилетел встречный UDP Punch от хоста
                         if (_lastPunchReceivedFrom != null)
                         {
                             string punchEp = $"{_lastPunchReceivedFrom.Address}:{_lastPunchReceivedFrom.Port}";
@@ -834,14 +872,7 @@ namespace VibeDesk
                             bool punchConnected = await TryConnectAsync(client, _lastPunchReceivedFrom.Address.ToString(), _lastPunchReceivedFrom.Port, timeoutMs: 3500);
                             if (punchConnected)
                             {
-                                AppendLog($"⚡ Успешно подключено по встречному каналу {punchEp}!");
-                                AddRecentConnection(target);
-                                Dispatcher.Invoke(() =>
-                                {
-                                    var sessionWindow = new RemoteSessionWindow(client, target) { Owner = this };
-                                    sessionWindow.Closed += (s, ev) => Dispatcher.InvokeAsync(LoadRecentConnections);
-                                    sessionWindow.Show();
-                                });
+                                await CompleteClientAuthAndOpenSessionAsync(client, target);
                                 return;
                             }
                         }
@@ -1014,20 +1045,7 @@ namespace VibeDesk
 
                     if (connected)
                     {
-                        Dispatcher.Invoke(() =>
-                        {
-                            try
-                            {
-                                AddRecentConnection(target);
-                                var sessionWindow = new RemoteSessionWindow(client, target) { Owner = this };
-                                sessionWindow.Closed += (s, ev) => Dispatcher.InvokeAsync(LoadRecentConnections);
-                                sessionWindow.Show();
-                            }
-                            catch (Exception winEx)
-                            {
-                                AppendLog($"❌ Ошибка создания окна: {winEx.GetType().Name}: {winEx.Message}");
-                            }
-                        });
+                        await CompleteClientAuthAndOpenSessionAsync(client, target);
                     }
                     else
                     {
@@ -1041,16 +1059,15 @@ namespace VibeDesk
                     }
                     return;
                 }
-                else if (target.Contains(':'))
+                else if (connectIp.Contains(':'))
                 {
-                    var parts = target.Split(':');
+                    var parts = connectIp.Split(':');
                     connectIp = parts[0];
                     if (int.TryParse(parts[1], out int p)) connectPort = p;
                     AppendLog($"🎯 Прямой режим IP: {connectIp}:{connectPort}");
                 }
                 else
                 {
-                    connectIp = target;
                     AppendLog($"🎯 Прямой режим IP (порт по умолчанию): {connectIp}:{connectPort}");
                 }
 
@@ -1060,28 +1077,17 @@ namespace VibeDesk
                 }
 
                 // Direct IP mode
-                var directClient = new VibeClient();
+                var directClient = new VibeClient(_identity);
                 directClient.InterfaceIndex = _myInterfaceIndex;
                 directClient.Start(VibeClient.DefaultClientPort);
                 directClient.OnStatusChanged += status => Dispatcher.InvokeAsync(() => AppendLog($"[Клиент] {status}"));
+                directClient.OnMitmWarning += warn => Dispatcher.InvokeAsync(() =>
+                    VibeMessageBox.Show(this, warn, "Предупреждение безопасности", MessageBoxButton.OK, MessageBoxImage.Error));
                 bool directConnected = await TryConnectAsync(directClient, connectIp, connectPort, timeoutMs: 6000);
 
                 if (directConnected)
                 {
-                    Dispatcher.Invoke(() =>
-                    {
-                        try
-                        {
-                            AddRecentConnection(target);
-                            var sessionWindow = new RemoteSessionWindow(directClient, connectIp) { Owner = this };
-                            sessionWindow.Closed += (s, ev) => Dispatcher.InvokeAsync(LoadRecentConnections);
-                            sessionWindow.Show();
-                        }
-                        catch (Exception winEx)
-                        {
-                            AppendLog($"❌ Ошибка создания окна: {winEx.GetType().Name}: {winEx.Message}");
-                        }
-                    });
+                    await CompleteClientAuthAndOpenSessionAsync(directClient, connectIp);
                 }
                 else
                 {
@@ -1100,6 +1106,75 @@ namespace VibeDesk
             {
                 BtnConnect.IsEnabled = true;
             }
+        }
+
+        private async Task CompleteClientAuthAndOpenSessionAsync(VibeClient client, string sessionDisplayTarget)
+        {
+            bool handshakeOk = await client.WaitForHandshakeAsync(5000);
+            if (!handshakeOk)
+            {
+                client.Dispose();
+                AppendLog("❌ Криптографическое рукопожатие не завершилось или было отклонено.");
+                return;
+            }
+
+            AppendLog($"🔐 Рукопожатие X25519+AES-GCM успешно (код сверки SAS: {client.SasDisplay}). Ожидание подтверждения...");
+            var authOutcome = await client.AuthenticateAsync(AuthMode.TrustedKey);
+
+            while (!authOutcome.Success &&
+                   (authOutcome.Status == AuthStatus.PasswordRequired || authOutcome.Status == AuthStatus.InvalidPassword))
+            {
+                string? hint = authOutcome.Status == AuthStatus.InvalidPassword
+                    ? "Неверный пароль. Попробуйте снова (канал зашифрован E2EE):"
+                    : null;
+
+                string? pwd = null;
+                Dispatcher.Invoke(() =>
+                {
+                    var dlg = new PasswordPromptWindow(client.SasDisplay, hint) { Owner = this };
+                    pwd = dlg.PromptPassword();
+                });
+
+                if (string.IsNullOrEmpty(pwd))
+                {
+                    client.Dispose();
+                    AppendLog("Отмена ввода пароля.");
+                    return;
+                }
+
+                authOutcome = await client.AuthenticateAsync(AuthMode.Password, pwd);
+            }
+
+            if (!authOutcome.Success)
+            {
+                client.Dispose();
+                string reason = authOutcome.Status switch
+                {
+                    AuthStatus.LockedOut => $"Слишком много неверных попыток пароля. Повторите через {Math.Max(1, authOutcome.RetryAfterSeconds / 60)} мин.",
+                    AuthStatus.PasswordTemporarilyDisabled => "Вход по паролю временно отключён на удалённом ПК из-за перебора.",
+                    AuthStatus.Timeout => "Владелец удалённого ПК не ответил на запрос за 30 секунд.",
+                    AuthStatus.Busy => "Удалённый ПК сейчас занят другим сеансом.",
+                    _ => authOutcome.ErrorMessage ?? "Подключение отклонено удалённым ПК."
+                };
+                AppendLog($"🚫 Авторизация не пройдена: {reason}");
+                VibeMessageBox.Show(this, reason, "Доступ отклонён", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            Dispatcher.Invoke(() =>
+            {
+                try
+                {
+                    AddRecentConnection(sessionDisplayTarget);
+                    var sessionWindow = new RemoteSessionWindow(client, sessionDisplayTarget) { Owner = this };
+                    sessionWindow.Closed += (s, ev) => Dispatcher.InvokeAsync(LoadRecentConnections);
+                    sessionWindow.Show();
+                }
+                catch (Exception winEx)
+                {
+                    AppendLog($"❌ Ошибка создания окна: {winEx.GetType().Name}: {winEx.Message}");
+                }
+            });
         }
 
         private async Task<bool> TryConnectAsync(VibeClient client, string ip, int port, int timeoutMs)
@@ -1165,6 +1240,22 @@ namespace VibeDesk
                 client.OnPunchAckReceived -= onPunch;
                 client.OnPunchReceived -= onPunch;
             }
+        }
+
+        private void BtnSecurity_Click(object sender, RoutedEventArgs e)
+        {
+            var dlg = new SecuritySettingsWindow(_identity, _securityStore, async () =>
+            {
+                _signaling.ConfigureCustomBroker(
+                    _securityStore.CustomSignalingHost,
+                    _securityStore.CustomSignalingPort,
+                    _securityStore.CustomSignalingUseTls);
+                await InitializeSignalingAsync();
+            })
+            {
+                Owner = this
+            };
+            dlg.ShowDialog();
         }
 
         private void BtnFirewall_Click(object sender, RoutedEventArgs e)
@@ -1557,7 +1648,12 @@ namespace VibeDesk
 
             try
             {
-                await _updateManager.DownloadAndApplyUpdateAsync(_latestUpdateInfo.DownloadUrl, progress);
+                await _updateManager.DownloadAndApplyUpdateAsync(
+                    _latestUpdateInfo.DownloadUrl,
+                    progress,
+                    default,
+                    _latestUpdateInfo.ChecksumsUrl,
+                    _latestUpdateInfo.ChecksumsSigUrl);
             }
             catch (Exception ex)
             {

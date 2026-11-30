@@ -282,8 +282,9 @@ namespace VibeDesk.Tests
                 nackFired = true;
             };
 
-            // Создаем 2500 байт данных: 3 чанка (1000, 1000, 500)
-            byte[] originalData = new byte[2500];
+            // Создаем данные: 3 чанка (Max, Max, 500)
+            int chunkMax = ProtocolConstants.MaxChunkPayloadSize;
+            byte[] originalData = new byte[chunkMax * 2 + 500];
             for (int i = 0; i < originalData.Length; i++) originalData[i] = (byte)(i * 7 + 13);
 
             ushort totalChunks = 3;
@@ -291,27 +292,27 @@ namespace VibeDesk.Tests
             byte stripeIndex = 1;
 
             // Вычисляем XOR accumulator
-            byte[] xorAcc = new byte[1000];
-            for (int i = 0; i < 1000; i++) xorAcc[i] ^= originalData[i];
-            for (int i = 0; i < 1000; i++) xorAcc[i] ^= originalData[1000 + i];
-            for (int i = 0; i < 500; i++) xorAcc[i] ^= originalData[2000 + i];
+            byte[] xorAcc = new byte[chunkMax];
+            for (int i = 0; i < chunkMax; i++) xorAcc[i] ^= originalData[i];
+            for (int i = 0; i < chunkMax; i++) xorAcc[i] ^= originalData[chunkMax + i];
+            for (int i = 0; i < 500; i++) xorAcc[i] ^= originalData[chunkMax * 2 + i];
 
             // Создаем пакеты чанков
-            byte[] p0 = new byte[ProtocolConstants.VideoHeaderSize + 1000];
+            byte[] p0 = new byte[ProtocolConstants.VideoHeaderSize + chunkMax];
             new VideoChunkHeader(PacketType.VideoChunk, stripeIndex, frameId, 0, totalChunks, 100, 100).WriteTo(p0);
-            Array.Copy(originalData, 0, p0, ProtocolConstants.VideoHeaderSize, 1000);
+            Array.Copy(originalData, 0, p0, ProtocolConstants.VideoHeaderSize, chunkMax);
 
             // Chunk 1 ТЕРЯЕТСЯ В СЕТИ!
 
             byte[] p2 = new byte[ProtocolConstants.VideoHeaderSize + 500];
             new VideoChunkHeader(PacketType.VideoChunk, stripeIndex, frameId, 2, totalChunks, 100, 100).WriteTo(p2);
-            Array.Copy(originalData, 2000, p2, ProtocolConstants.VideoHeaderSize, 500);
+            Array.Copy(originalData, chunkMax * 2, p2, ProtocolConstants.VideoHeaderSize, 500);
 
             // XOR паритет пакет
-            byte[] pxor = new byte[ProtocolConstants.VideoHeaderSize + 2 + 1000];
+            byte[] pxor = new byte[ProtocolConstants.VideoHeaderSize + 2 + chunkMax];
             new VideoChunkHeader(PacketType.VideoXorParity, stripeIndex, frameId, totalChunks, totalChunks, 100, 100).WriteTo(pxor);
             System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(pxor.AsSpan(ProtocolConstants.VideoHeaderSize, 2), 500);
-            Array.Copy(xorAcc, 0, pxor, ProtocolConstants.VideoHeaderSize + 2, 1000);
+            Array.Copy(xorAcc, 0, pxor, ProtocolConstants.VideoHeaderSize + 2, chunkMax);
 
             // Обрабатываем chunk 0
             reassembler.ProcessChunk(p0);
@@ -326,7 +327,7 @@ namespace VibeDesk.Tests
 
             Assert.IsTrue(stripeReadyFired, "Stripe must be recovered instantly via XOR parity");
             Assert.IsFalse(nackFired, "NACK must NOT be fired for single packet loss with XOR parity");
-            Assert.AreEqual(2500, completedStripe.DataLength);
+            Assert.AreEqual(originalData.Length, completedStripe.DataLength);
 
             byte[] recoveredBytes = completedStripe.ToByteArray();
             CollectionAssert.AreEqual(originalData, recoveredBytes, "Recovered stripe payload must perfectly match original");

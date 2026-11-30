@@ -1,0 +1,43 @@
+<Window x:Class="VibeDesk.UI.SessionStatusBanner"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:VibeDesk"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ResizeMode="NoResize"
+        SizeToContent="WidthAndHeight"
+        Topmost="True"
+        ShowInTaskbar="False"
+        FontFamily="Segoe UI"
+        Foreground="#080808">
+
+    <Grid Margin="14">
+        <Border Background="#BFC3C7" CornerRadius="16">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="18" ShadowDepth="4" Direction="315" Color="#080808" Opacity="0.24" RenderingBias="Performance"/>
+            </Border.Effect>
+        </Border>
+
+        <Border Background="#E8BFC3C7" CornerRadius="16" Padding="14,8" MouseLeftButtonDown="Banner_MouseLeftButtonDown">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Border Width="8" Height="8" CornerRadius="4" Background="#16a34a" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                <TextBlock x:Name="TxtBannerInfo" Text="🔒 Идёт удалённый сеанс" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,14,0"/>
+                <Button x:Name="BtnDisconnect" Content="Отключить (Ctrl+Alt+Pause)" Cursor="Hand" Click="BtnDisconnect_Click" Padding="12,5" FontSize="11.5" FontWeight="Bold" Background="#B6BABE" Foreground="#080808" BorderThickness="0">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="10" Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="#C8CCD1"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Button.Template>
+                </Button>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

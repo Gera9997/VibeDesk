@@ -1,11 +1,16 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
+using System.Security;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using VibeDesk.Security;
 
 namespace VibeDesk.Update
 {
@@ -14,9 +19,56 @@ namespace VibeDesk.Update
         public bool HasUpdate { get; set; }
         public string LatestVersion { get; set; } = "";
         public string DownloadUrl { get; set; } = "";
+        public string ChecksumsUrl { get; set; } = "";
+        public string ChecksumsSigUrl { get; set; } = "";
         public long FileSizeBytes { get; set; }
         public string ReleaseNotes { get; set; } = "";
         public string ErrorMessage { get; set; } = "";
+    }
+
+    public static class UpdateVerifier
+    {
+        public static string ComputeSha256Hex(string filePath)
+        {
+            using var stream = File.OpenRead(filePath);
+            byte[] hash = SHA256.HashData(stream);
+            return Convert.ToHexString(hash).ToLowerInvariant();
+        }
+
+        public static bool VerifyManifestChecksum(string manifestContent, string targetFileName, string actualSha256Hex)
+        {
+            if (string.IsNullOrWhiteSpace(manifestContent) || string.IsNullOrWhiteSpace(actualSha256Hex))
+                return false;
+
+            string normActual = actualSha256Hex.Trim().ToLowerInvariant();
+            string[] lines = manifestContent.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            foreach (string rawLine in lines)
+            {
+                string line = rawLine.Trim();
+                if (string.IsNullOrEmpty(line)) continue;
+
+                // Supports standard "sha256sum" format: "<64-hex>  <filename>" or "<64-hex> *<filename>"
+                int spaceIdx = line.IndexOfAny(new[] { ' ', '\t' });
+                if (spaceIdx <= 0) continue;
+
+                string expectedHash = line.Substring(0, spaceIdx).Trim().ToLowerInvariant();
+                string fileNamePart = line.Substring(spaceIdx).Trim().TrimStart('*');
+                if (fileNamePart.EndsWith(targetFileName, StringComparison.OrdinalIgnoreCase) ||
+                    Path.GetFileName(fileNamePart).Equals(targetFileName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return expectedHash.Length == 64 &&
+                           CryptographicOperations.FixedTimeEquals(
+                               Encoding.ASCII.GetBytes(expectedHash),
+                               Encoding.ASCII.GetBytes(normActual));
+                }
+            }
+            return false;
+        }
+
+        public static bool VerifyReleaseSignature(byte[] manifestBytes, byte[] signatureBytes, ReadOnlySpan<byte> trustedPublicKey)
+        {
+            return DeviceIdentity.Verify(trustedPublicKey, manifestBytes, signatureBytes);
+        }
     }
 
     public class UpdateManager
@@ -101,6 +153,8 @@ namespace VibeDesk.Update
                     string body = root.TryGetProperty("body", out var bodyProp) ? bodyProp.GetString() ?? "" : "";
 
                     string downloadUrl = "";
+                    string checksumsUrl = "";
+                    string checksumsSigUrl = "";
                     long sizeBytes = 0;
 
                     if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
@@ -108,11 +162,20 @@ namespace VibeDesk.Update
                         foreach (var asset in assets.EnumerateArray())
                         {
                             string name = asset.TryGetProperty("name", out var nameProp) ? nameProp.GetString() ?? "" : "";
-                            if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                            string assetUrl = asset.TryGetProperty("browser_download_url", out var urlProp) ? urlProp.GetString() ?? "" : "";
+
+                            if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(downloadUrl))
                             {
-                                downloadUrl = asset.TryGetProperty("browser_download_url", out var urlProp) ? urlProp.GetString() ?? "" : "";
+                                downloadUrl = assetUrl;
                                 sizeBytes = asset.TryGetProperty("size", out var sizeProp) ? sizeProp.GetInt64() : 0;
-                                break;
+                            }
+                            else if (name.Equals("checksums.sha256", StringComparison.OrdinalIgnoreCase))
+                            {
+                                checksumsUrl = assetUrl;
+                            }
+                            else if (name.Equals("checksums.sha256.sig", StringComparison.OrdinalIgnoreCase))
+                            {
+                                checksumsSigUrl = assetUrl;
                             }
                         }
                     }
@@ -124,6 +187,8 @@ namespace VibeDesk.Update
                         HasUpdate = hasUpdate,
                         LatestVersion = tagName,
                         DownloadUrl = downloadUrl,
+                        ChecksumsUrl = checksumsUrl,
+                        ChecksumsSigUrl = checksumsSigUrl,
                         FileSizeBytes = sizeBytes,
                         ReleaseNotes = body
                     };
@@ -145,10 +210,17 @@ namespace VibeDesk.Update
             };
         }
 
+        /// <summary>
+        /// Optional embedded Ed25519 developer public key (32 bytes Base64) for signed release verification.
+        /// </summary>
+        public static string TrustedReleasePublicKeyBase64 { get; set; } = "";
+
         public async Task<bool> DownloadAndApplyUpdateAsync(
             string downloadUrl,
             IProgress<(long received, long total, int percent)>? progress = null,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            string? checksumsUrl = null,
+            string? checksumsSigUrl = null)
         {
             if (string.IsNullOrWhiteSpace(downloadUrl))
                 throw new ArgumentException("Ссылка на скачивание пуста.", nameof(downloadUrl));
@@ -218,7 +290,10 @@ namespace VibeDesk.Update
                         continue;
                     }
 
-                    // File downloaded completely. Now apply update and restart!
+                    // Verify SHA-256 checksum & optional Ed25519 signature if provided in release
+                    await VerifyDownloadedUpdateAsync(updateFilePath, downloadUrl, checksumsUrl, checksumsSigUrl, cancellationToken);
+
+                    // File downloaded and verified completely. Now apply update and restart!
                     ApplyUpdateAndRestart(updateFilePath, currentExe);
                     return true;
                 }
@@ -230,6 +305,61 @@ namespace VibeDesk.Update
             }
 
             throw new IOException($"Не удалось загрузить файл обновления (проверены прямой сервер и зеркала): {lastError?.Message}", lastError);
+        }
+
+        private static async Task VerifyDownloadedUpdateAsync(
+            string updateFilePath,
+            string downloadUrl,
+            string? checksumsUrl,
+            string? checksumsSigUrl,
+            CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(checksumsUrl))
+            {
+                if (!string.IsNullOrWhiteSpace(TrustedReleasePublicKeyBase64))
+                    throw new SecurityException("В релизе отсутствует checksums.sha256 для проверки подписи обновления.");
+                return;
+            }
+
+            byte[] manifestBytes = await DownloadSmallAssetAsync(checksumsUrl, cancellationToken);
+
+            if (!string.IsNullOrWhiteSpace(TrustedReleasePublicKeyBase64))
+            {
+                if (string.IsNullOrWhiteSpace(checksumsSigUrl))
+                    throw new SecurityException("В релизе отсутствует цифровая подпись checksums.sha256.sig.");
+
+                byte[] sigBytes = await DownloadSmallAssetAsync(checksumsSigUrl, cancellationToken);
+                byte[] pubKey = Convert.FromBase64String(TrustedReleasePublicKeyBase64);
+                if (!UpdateVerifier.VerifyReleaseSignature(manifestBytes, sigBytes, pubKey))
+                    throw new SecurityException("Цифровая подпись файла обновлений недействительна!");
+            }
+
+            string manifestText = Encoding.UTF8.GetString(manifestBytes);
+            string actualSha256 = UpdateVerifier.ComputeSha256Hex(updateFilePath);
+            string targetFileName = Path.GetFileName(new Uri(downloadUrl).AbsolutePath);
+            if (string.IsNullOrWhiteSpace(targetFileName)) targetFileName = "VibeDesk.exe";
+
+            if (!UpdateVerifier.VerifyManifestChecksum(manifestText, targetFileName, actualSha256))
+            {
+                try { File.Delete(updateFilePath); } catch { }
+                throw new SecurityException("Контрольная сумма SHA-256 скачанного обновления не совпадает с checksums.sha256!");
+            }
+        }
+
+        private static async Task<byte[]> DownloadSmallAssetAsync(string url, CancellationToken cancellationToken)
+        {
+            var candidates = new[] { url, $"https://gh-proxy.com/{url}", $"https://ghproxy.net/{url}" };
+            foreach (var candidate in candidates)
+            {
+                try
+                {
+                    using var resp = await _apiClient.GetAsync(candidate, cancellationToken);
+                    if (resp.IsSuccessStatusCode)
+                        return await resp.Content.ReadAsByteArrayAsync(cancellationToken);
+                }
+                catch { }
+            }
+            throw new IOException($"Не удалось скачать файл проверки целостности: {url}");
         }
 
         private static void ApplyUpdateAndRestart(string newFilePath, string currentExe)

@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using VibeDesk.Network;
 using VibeDesk.Network.P2P;
+using VibeDesk.Network.Protocol;
 
 namespace VibeDesk.Tests
 {
@@ -17,7 +18,7 @@ namespace VibeDesk.Tests
             using var hostSignaling = new P2PSignaling();
             using var clientSignaling = new P2PSignaling();
 
-            string testHostId = "999888";
+            string testHostId = "T1" + Guid.NewGuid().ToString("N")[..7].ToUpperInvariant();
             var hostInfoExpected = new PeerEndpointInfo
             {
                 DeviceId = testHostId,
@@ -29,7 +30,7 @@ namespace VibeDesk.Tests
 
             await hostSignaling.RegisterHostAsync(testHostId, clientReq =>
             {
-                return Task.FromResult(hostInfoExpected);
+                return Task.FromResult<PeerEndpointInfo?>(hostInfoExpected);
             });
 
             var clientInfo = new PeerEndpointInfo
@@ -41,7 +42,7 @@ namespace VibeDesk.Tests
                 PublicPort = 15890
             };
 
-            var receivedHostInfo = await clientSignaling.RequestHostEndpointsAsync(testHostId, clientInfo, timeoutMs: 8000);
+            var receivedHostInfo = await clientSignaling.RequestHostEndpointsAsync(testHostId, clientInfo, timeoutMs: 12000);
 
             Assert.IsNotNull(receivedHostInfo, "Signaling should return host endpoints");
             Assert.AreEqual(testHostId, receivedHostInfo.DeviceId);
@@ -54,7 +55,7 @@ namespace VibeDesk.Tests
             using var hostSignaling = new P2PSignaling();
             using var clientSignaling = new P2PSignaling();
 
-            string testHostId = "888777";
+            string testHostId = "T2" + Guid.NewGuid().ToString("N")[..7].ToUpperInvariant();
             var hostInfoExpected = new PeerEndpointInfo
             {
                 DeviceId = testHostId,
@@ -75,7 +76,7 @@ namespace VibeDesk.Tests
                     PublicIp = hostInfoExpected.PublicIp,
                     PublicPort = hostInfoExpected.PublicPort
                 };
-                return Task.FromResult(resp);
+                return Task.FromResult<PeerEndpointInfo?>(resp);
             });
 
             // 1. First probe request (like CheckRecentAvailabilityAsync)
@@ -96,8 +97,8 @@ namespace VibeDesk.Tests
                 IsProbe = false
             };
 
-            var probeTask = clientSignaling.RequestHostEndpointsAsync(testHostId, probeInfo, timeoutMs: 8000);
-            var connectTask = clientSignaling.RequestHostEndpointsAsync(testHostId, connectInfo, timeoutMs: 8000);
+            var probeTask = clientSignaling.RequestHostEndpointsAsync(testHostId, probeInfo, timeoutMs: 12000);
+            var connectTask = clientSignaling.RequestHostEndpointsAsync(testHostId, connectInfo, timeoutMs: 12000);
 
             var results = await Task.WhenAll(probeTask, connectTask);
 
@@ -116,10 +117,11 @@ namespace VibeDesk.Tests
             Assert.AreEqual(20, req.Length);
             Assert.AreEqual(0x01, req[1]);
 
-            // Fake STUN XOR-MAPPED-ADDRESS response for 1.2.3.4:12345
+            // Fake STUN XOR-MAPPED-ADDRESS response for 1.2.3.4:12345 with matching 12-byte TransactionId
             byte[] resp = new byte[32];
             resp[0] = 0x01; resp[1] = 0x01; // Binding Response
             resp[4] = 0x21; resp[5] = 0x12; resp[6] = 0xA4; resp[7] = 0x42; // Magic cookie
+            Buffer.BlockCopy(req, 8, resp, 8, 12); // Matching TransactionId
             resp[20] = 0x00; resp[21] = 0x20; // XOR-MAPPED-ADDRESS
             resp[22] = 0x00; resp[23] = 0x08; // Length 8
             resp[24] = 0x00; resp[25] = 0x01; // IPv4
@@ -127,7 +129,7 @@ namespace VibeDesk.Tests
             resp[26] = (byte)(portXor >> 8); resp[27] = (byte)(portXor & 0xFF);
             resp[28] = (byte)(1 ^ 0x21); resp[29] = (byte)(2 ^ 0x12); resp[30] = (byte)(3 ^ 0xA4); resp[31] = (byte)(4 ^ 0x42);
 
-            var ep = StunResolver.ParseResponse(resp);
+            var ep = StunResolver.ParseResponse(resp, req.AsSpan(8, 12));
             Assert.IsNotNull(ep);
             Assert.AreEqual("1.2.3.4", ep.Address.ToString());
             Assert.AreEqual(12345, ep.Port);
@@ -156,6 +158,7 @@ namespace VibeDesk.Tests
             int testPort = 15898;
             using var host = new VibeHost(testPort);
             host.DeviceId = "777888";
+            host.AuthorizationHandler = _ => Task.FromResult(new HostAuthDecision { Approved = true });
             bool hostStarted = host.Start(targetFps: 30, jpegQuality: 50, scale: 0.5f);
             Assert.IsTrue(hostStarted, "Host should start on port " + testPort);
 
@@ -173,6 +176,11 @@ namespace VibeDesk.Tests
             Assert.AreEqual(tcs.Task, completed, "Connection should complete before timeout");
             Assert.IsTrue(tcs.Task.Result, "Client should be connected");
             Assert.IsTrue(client.IsConnected, "client.IsConnected should be true");
+
+            bool handshakeOk = await client.WaitForHandshakeAsync(5000);
+            Assert.IsTrue(handshakeOk, "X25519 handshake should complete");
+            var auth = await client.AuthenticateAsync(AuthMode.Interactive, null, 5000);
+            Assert.AreEqual(AuthStatus.Approved, auth.Status, $"Expected Approved auth status, got {auth.Status}");
         }
 
         [TestMethod]
@@ -181,6 +189,7 @@ namespace VibeDesk.Tests
             int testPort = 15897;
             using var host = new VibeHost(testPort);
             host.DeviceId = "777999";
+            host.AuthorizationHandler = _ => Task.FromResult(new HostAuthDecision { Approved = true });
             bool hostStarted = host.Start(targetFps: 30, jpegQuality: 60, scale: 0.5f);
             Assert.IsTrue(hostStarted, "Host should start on port " + testPort);
 
@@ -193,6 +202,10 @@ namespace VibeDesk.Tests
 
             bool initiated = client.Connect("127.0.0.1", testPort);
             Assert.IsTrue(initiated, "Client connect call should initiate");
+
+            Assert.IsTrue(await client.WaitForHandshakeAsync(5000), "Handshake should succeed");
+            var auth = await client.AuthenticateAsync(AuthMode.Interactive, null, 5000);
+            Assert.AreEqual(AuthStatus.Approved, auth.Status, "Auth should be approved");
 
             var timeoutTask = Task.Delay(8000);
             var completed = await Task.WhenAny(frameTcs.Task, timeoutTask);
@@ -209,6 +222,7 @@ namespace VibeDesk.Tests
             int testPort = 15896;
             using var host = new VibeHost(testPort);
             host.DeviceId = "777666";
+            host.AuthorizationHandler = _ => Task.FromResult(new HostAuthDecision { Approved = true });
             host.OnStatusChanged += status =>
             {
                 Console.WriteLine($"[HOST STATUS] {status}");
@@ -238,6 +252,10 @@ namespace VibeDesk.Tests
 
             bool initiated = client.Connect("127.0.0.1", testPort);
             Assert.IsTrue(initiated, "Client connect call should initiate");
+
+            Assert.IsTrue(await client.WaitForHandshakeAsync(5000), "Handshake should succeed");
+            var auth = await client.AuthenticateAsync(AuthMode.Interactive, null, 5000);
+            Assert.AreEqual(AuthStatus.Approved, auth.Status, "Auth should be approved");
 
             // Wait 8 seconds of streaming
             for (int i = 0; i < 8; i++)

@@ -1,0 +1,152 @@
+<Window x:Class="VibeDesk.UI.ConnectionApprovalWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:VibeDesk"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ResizeMode="NoResize"
+        SizeToContent="WidthAndHeight"
+        WindowStartupLocation="CenterScreen"
+        Topmost="True"
+        ShowInTaskbar="True"
+        MinWidth="430"
+        MaxWidth="520"
+        FontFamily="Segoe UI"
+        Foreground="#080808">
+
+    <Window.Resources>
+        <LinearGradientBrush x:Key="CardBg" StartPoint="0,0" EndPoint="1,1">
+            <GradientStop Color="#C5C9CD" Offset="0.0"/>
+            <GradientStop Color="#BFC3C7" Offset="0.5"/>
+            <GradientStop Color="#B9BDC1" Offset="1.0"/>
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="BtnBg" StartPoint="0,0" EndPoint="1,1">
+            <GradientStop Color="#C6CACF" Offset="0.0"/>
+            <GradientStop Color="#BFC3C7" Offset="0.55"/>
+            <GradientStop Color="#B8BCC0" Offset="1.0"/>
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="BtnHoverBg" StartPoint="0,0" EndPoint="1,1">
+            <GradientStop Color="#CBD0D4" Offset="0.0"/>
+            <GradientStop Color="#C4C8CC" Offset="0.55"/>
+            <GradientStop Color="#BDC1C5" Offset="1.0"/>
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="RecessedBg" StartPoint="0,0" EndPoint="1,1">
+            <GradientStop Color="#B4B8BC" Offset="0.0"/>
+            <GradientStop Color="#BFC3C7" Offset="1.0"/>
+        </LinearGradientBrush>
+
+        <Style x:Key="NeumorphBtn" TargetType="Button">
+            <Setter Property="Background" Value="{StaticResource BtnBg}"/>
+            <Setter Property="Foreground" Value="#080808"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="22,9"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Border x:Name="LShadow" Background="#BFC3C7" CornerRadius="12">
+                                <Border.Effect>
+                                    <DropShadowEffect Direction="135" ShadowDepth="3" BlurRadius="7" Color="#FFFFFF" Opacity="0.46" RenderingBias="Performance"/>
+                                </Border.Effect>
+                            </Border>
+                            <Border x:Name="DShadow" Background="#BFC3C7" CornerRadius="12">
+                                <Border.Effect>
+                                    <DropShadowEffect Direction="315" ShadowDepth="3" BlurRadius="8" Color="#080808" Opacity="0.17" RenderingBias="Performance"/>
+                                </Border.Effect>
+                            </Border>
+                            <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="12"/>
+                            <Grid x:Name="Inset" Opacity="0" local:ClipHelper.CornerRadius="12" IsHitTestVisible="False">
+                                <Border Background="{StaticResource RecessedBg}" CornerRadius="12"/>
+                                <Border Margin="-6,-6,0,0" BorderThickness="6,6,0,0" BorderBrush="#080808" CornerRadius="14" Opacity="0.28">
+                                    <Border.Effect><BlurEffect Radius="7"/></Border.Effect>
+                                </Border>
+                                <Border Margin="0,0,-4,-4" BorderThickness="0,0,5,5" BorderBrush="#FFFFFF" CornerRadius="14" Opacity="0.46">
+                                    <Border.Effect><BlurEffect Radius="6"/></Border.Effect>
+                                </Border>
+                            </Grid>
+                            <ContentPresenter x:Name="Content" Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="{StaticResource BtnHoverBg}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="LShadow" Property="Visibility" Value="Collapsed"/>
+                                <Setter TargetName="DShadow" Property="Visibility" Value="Collapsed"/>
+                                <Setter TargetName="Surface" Property="Opacity" Value="0"/>
+                                <Setter TargetName="Inset" Property="Opacity" Value="1"/>
+                                <Setter TargetName="Content" Property="RenderTransform">
+                                    <Setter.Value><TranslateTransform X="0.5" Y="1.2"/></Setter.Value>
+                                </Setter>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="22">
+        <Border Background="#BFC3C7" CornerRadius="22">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="26" ShadowDepth="6" Direction="315" Color="#080808" Opacity="0.28" RenderingBias="Performance"/>
+            </Border.Effect>
+        </Border>
+
+        <Border Background="{StaticResource CardBg}" CornerRadius="22">
+            <Grid Margin="24,20,24,22">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <DockPanel Grid.Row="0" Margin="0,0,0,14" MouseLeftButtonDown="TitleBar_MouseLeftButtonDown" Background="Transparent">
+                    <TextBlock x:Name="TxtCountdown" DockPanel.Dock="Right" Text="30 с" Foreground="#94080808" FontWeight="SemiBold" FontSize="12" VerticalAlignment="Center"/>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border Width="8" Height="8" CornerRadius="4" Background="#16a34a" Margin="0,0,9,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="Запрос на подключение" FontWeight="Bold" FontSize="14"/>
+                    </StackPanel>
+                </DockPanel>
+
+                <StackPanel Grid.Row="1" Margin="0,0,0,14">
+                    <TextBlock x:Name="TxtPeerSummary" Text="Устройство пытается подключиться к вашему ПК:" FontSize="13" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="TxtPeerDetails" Text="ID: --- | IP: ---" Foreground="#94080808" FontSize="12" Margin="0,5,0,0" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="TxtFingerprint" Text="Отпечаток ключа: ---" Foreground="#6B080808" FontFamily="Consolas" FontSize="11" Margin="0,3,0,0"/>
+                </StackPanel>
+
+                <!-- Recessed SAS Verification Box -->
+                <Grid Grid.Row="2" local:ClipHelper.CornerRadius="14" Margin="0,0,0,14">
+                    <Border Background="#B6BABE" CornerRadius="14"/>
+                    <Border Margin="-6,-6,0,0" BorderThickness="6,6,0,0" BorderBrush="#080808" CornerRadius="16" Opacity="0.22" IsHitTestVisible="False">
+                        <Border.Effect><BlurEffect Radius="7"/></Border.Effect>
+                    </Border>
+                    <Border Margin="0,0,-4,-4" BorderThickness="0,0,5,5" BorderBrush="#FFFFFF" CornerRadius="16" Opacity="0.46" IsHitTestVisible="False">
+                        <Border.Effect><BlurEffect Radius="6"/></Border.Effect>
+                    </Border>
+                    <StackPanel Margin="14,10" HorizontalAlignment="Center">
+                        <TextBlock Text="Код сверки безопасности (SAS)" Foreground="#94080808" FontSize="11" HorizontalAlignment="Center"/>
+                        <TextBlock x:Name="TxtSasCode" Text="0000  🔑 🛡️ 🚀" FontSize="20" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,4,0,0"/>
+                    </StackPanel>
+                </Grid>
+
+                <StackPanel Grid.Row="3" Margin="0,0,0,18">
+                    <CheckBox x:Name="ChkViewOnly" Content="Только просмотр (без управления мышью и клавиатурой)" Foreground="#080808" FontSize="12.5" Margin="0,0,0,8"/>
+                    <CheckBox x:Name="ChkTrustDevice" Content="Доверять этому устройству (подключаться без подтверждения)" Foreground="#080808" FontSize="12.5"/>
+                </StackPanel>
+
+                <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button x:Name="BtnReject" Content="Отклонить" Style="{StaticResource NeumorphBtn}" Margin="0,0,10,0" Click="BtnReject_Click"/>
+                    <Button x:Name="BtnAccept" Content="Принять" Style="{StaticResource NeumorphBtn}" FontWeight="Bold" Click="BtnAccept_Click" IsDefault="True"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

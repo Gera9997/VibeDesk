@@ -25,13 +25,37 @@ namespace VibeDesk.Network.Protocol
         VideoChunk = 16,     // Новый 14-байтовый чанк полосы со StripeIndex и StripeY
         SwitchMonitor = 17,  // Запрос переключения активного монитора (1 байт monitorIndex)
         AudioChunk = 18,     // Opus аудио-пакет (4 байта sequence + Opus payload)
-        AudioControl = 19    // Управление аудио: [0]=Type, [1]=1 (включить) или 0 (выключить)
+        AudioControl = 19,   // Управление аудио: [0]=Type, [1]=1 (включить) или 0 (выключить)
+        HandshakeClientHello = 240,
+        HandshakeServerHello = 241,
+        AuthRequest = 242,
+        AuthResult = 243,
+        EncryptedEnvelope = 250
+    }
+
+    public enum AuthMode : byte
+    {
+        Interactive = 0,
+        Password = 1,
+        TrustedKey = 2
+    }
+
+    public enum AuthStatus : byte
+    {
+        Approved = 0,
+        Rejected = 1,
+        PasswordRequired = 2,
+        InvalidPassword = 3,
+        LockedOut = 4,
+        PasswordTemporarilyDisabled = 5,
+        Timeout = 6,
+        Busy = 7
     }
 
     public static class ProtocolConstants
     {
-        // 1000 байт полезной нагрузки + 14 байт заголовка = 1014 байт (гарантированно проходит лимит LiteNetLib 1023 байта и любой MTU)
-        public const int MaxChunkPayloadSize = 1000;
+        // 960 байт полезной нагрузки + 14 байт видео-заголовка + 26 байт AES-256-GCM конверта = 1000 байт (в пределах лимита LiteNetLib 1023 байта и MTU)
+        public const int MaxChunkPayloadSize = 960;
         public const int VideoHeaderSize = 14;
         public const int SocketBufferSize = 1024 * 1024; // 1 МБ (защита от GC-пауз без Bufferbloat)
     }
@@ -91,7 +115,7 @@ namespace VibeDesk.Network.Protocol
 
     public static class PacketBuilder
     {
-        public const int MaxChunkPayloadSize = 1000; // Оптимально для UDP MTU и лимита LiteNetLib
+        public const int MaxChunkPayloadSize = 960; // Оптимально для UDP MTU, E2EE AES-GCM оверхеда и лимита LiteNetLib
 
         public static byte[] CreateFrameChunk(uint frameId, ushort chunkIndex, ushort totalChunks, byte[] chunkData, int offset, int length)
         {
@@ -296,6 +320,58 @@ namespace VibeDesk.Network.Protocol
             {
                 BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(7 + i * 2, 2), missingChunks[i]);
             }
+            return packet;
+        }
+
+        public static byte[] CreateHandshakeClientHello(ReadOnlySpan<byte> clientEphemeralPub, ReadOnlySpan<byte> clientNonce, ReadOnlySpan<byte> clientIdentityPub)
+        {
+            byte[] packet = new byte[1 + 32 + 32 + 32];
+            packet[0] = (byte)PacketType.HandshakeClientHello;
+            clientEphemeralPub.CopyTo(packet.AsSpan(1, 32));
+            clientNonce.CopyTo(packet.AsSpan(33, 32));
+            clientIdentityPub.CopyTo(packet.AsSpan(65, 32));
+            return packet;
+        }
+
+        public static byte[] CreateHandshakeServerHello(ReadOnlySpan<byte> serverIdentityPub, ReadOnlySpan<byte> serverEphemeralPub, ReadOnlySpan<byte> serverNonce, ReadOnlySpan<byte> signature)
+        {
+            byte[] packet = new byte[1 + 32 + 32 + 32 + 64];
+            packet[0] = (byte)PacketType.HandshakeServerHello;
+            serverIdentityPub.CopyTo(packet.AsSpan(1, 32));
+            serverEphemeralPub.CopyTo(packet.AsSpan(33, 32));
+            serverNonce.CopyTo(packet.AsSpan(65, 32));
+            signature.CopyTo(packet.AsSpan(97, 64));
+            return packet;
+        }
+
+        public static byte[] CreateAuthRequest(AuthMode mode, string? password, ReadOnlySpan<byte> clientSignature)
+        {
+            byte[] pwdBytes = string.IsNullOrEmpty(password) ? Array.Empty<byte>() : Encoding.UTF8.GetBytes(password);
+            int sigLen = clientSignature.Length;
+            byte[] packet = new byte[1 + 1 + 2 + pwdBytes.Length + 1 + sigLen];
+            packet[0] = (byte)PacketType.AuthRequest;
+            packet[1] = (byte)mode;
+            BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(2, 2), (ushort)pwdBytes.Length);
+            if (pwdBytes.Length > 0)
+            {
+                pwdBytes.CopyTo(packet.AsSpan(4, pwdBytes.Length));
+            }
+            int sigOffset = 4 + pwdBytes.Length;
+            packet[sigOffset] = (byte)sigLen;
+            if (sigLen > 0)
+            {
+                clientSignature.CopyTo(packet.AsSpan(sigOffset + 1, sigLen));
+            }
+            return packet;
+        }
+
+        public static byte[] CreateAuthResult(AuthStatus status, bool viewOnly, int retryAfterSeconds = 0)
+        {
+            byte[] packet = new byte[7];
+            packet[0] = (byte)PacketType.AuthResult;
+            packet[1] = (byte)status;
+            packet[2] = viewOnly ? (byte)1 : (byte)0;
+            BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(3, 4), retryAfterSeconds);
             return packet;
         }
     }

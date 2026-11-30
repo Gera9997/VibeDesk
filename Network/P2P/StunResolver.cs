@@ -1,12 +1,16 @@
 using System;
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Threading.Tasks;
 
 namespace VibeDesk.Network.P2P
 {
     public static class StunResolver
     {
+        private static readonly ConcurrentDictionary<string, DateTime> _pendingTransactionIds = new();
+        private static readonly TimeSpan TransactionTtl = TimeSpan.FromSeconds(15);
         private static readonly (string Host, int Port)[] StunServers = new[]
         {
             ("stun.l.google.com", 19302),
@@ -27,7 +31,7 @@ namespace VibeDesk.Network.P2P
                 byte[] request = CreateBindingRequest();
                 await udp.SendAsync(request, request.Length, new IPEndPoint(ipv4, stunPort));
                 var result = await udp.ReceiveAsync(cts.Token);
-                return ParseResponse(result.Buffer);
+                return ParseResponse(result.Buffer, request.AsSpan(8, 12));
             }
             catch
             {
@@ -191,17 +195,65 @@ namespace VibeDesk.Network.P2P
             request[6] = 0xA4;
             request[7] = 0x42; // Magic Cookie
 
-            var rng = new Random();
-            for (int i = 8; i < 20; i++)
-            {
-                request[i] = (byte)rng.Next(0, 256);
-            }
+            RandomNumberGenerator.Fill(request.AsSpan(8, 12));
+            RegisterTransactionId(request.AsSpan(8, 12));
             return request;
         }
 
-        public static IPEndPoint? ParseResponse(byte[] response)
+        private static void RegisterTransactionId(ReadOnlySpan<byte> txId)
+        {
+            DateTime now = DateTime.UtcNow;
+            if (_pendingTransactionIds.Count > 128)
+            {
+                foreach (var kv in _pendingTransactionIds)
+                {
+                    if (now - kv.Value > TransactionTtl)
+                    {
+                        _pendingTransactionIds.TryRemove(kv.Key, out _);
+                    }
+                }
+            }
+            _pendingTransactionIds[Convert.ToHexString(txId)] = now;
+        }
+
+        public static bool IsPendingTransactionId(ReadOnlySpan<byte> txId)
+        {
+            if (txId.Length != 12) return false;
+            string key = Convert.ToHexString(txId);
+            if (_pendingTransactionIds.TryGetValue(key, out var createdUtc))
+            {
+                if (DateTime.UtcNow - createdUtc <= TransactionTtl)
+                {
+                    return true;
+                }
+                _pendingTransactionIds.TryRemove(key, out _);
+            }
+            return false;
+        }
+
+        public static IPEndPoint? ParseResponse(byte[] response, ReadOnlySpan<byte> expectedTransactionId = default)
         {
             if (response == null || response.Length < 20 || response[0] != 0x01 || response[1] != 0x01)
+            {
+                return null;
+            }
+
+            // Verify STUN Magic Cookie (RFC 5389)
+            if (response[4] != 0x21 || response[5] != 0x12 || response[6] != 0xA4 || response[7] != 0x42)
+            {
+                return null;
+            }
+
+            // Strictly verify 12-byte Transaction ID against expected or pending issued IDs
+            if (!expectedTransactionId.IsEmpty)
+            {
+                if (expectedTransactionId.Length != 12 ||
+                    !CryptographicOperations.FixedTimeEquals(response.AsSpan(8, 12), expectedTransactionId))
+                {
+                    return null;
+                }
+            }
+            else if (!IsPendingTransactionId(response.AsSpan(8, 12)))
             {
                 return null;
             }

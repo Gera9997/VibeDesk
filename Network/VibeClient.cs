@@ -2,24 +2,47 @@ using System;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using LiteNetLib;
 using LiteNetLib.Utils;
 using VibeDesk.Audio;
 using VibeDesk.Input;
+using VibeDesk.Network.P2P;
 using VibeDesk.Network.Protocol;
+using VibeDesk.Security;
 
 namespace VibeDesk.Network
 {
+    public sealed class ClientAuthOutcome
+    {
+        public bool Success { get; init; }
+        public AuthStatus Status { get; init; }
+        public bool ViewOnly { get; init; }
+        public int RetryAfterSeconds { get; init; }
+        public string? ErrorMessage { get; init; }
+    }
+
     public class VibeClient : IDisposable
     {
+        private readonly DeviceIdentity _identity;
         private readonly EventBasedNetListener _listener;
         private readonly NetManager _netClient;
         private readonly FrameReassembler _reassembler;
         private NetPeer? _serverPeer;
         private AudioPlaybackManager? _audioPlayback;
         private volatile bool _isAudioEnabled = true;
+
+        private EphemeralKeyPair? _ephemeralKeyPair;
+        private byte[]? _clientNonce;
+        private byte[]? _serverNonce;
+        private SessionCrypto? _sessionCrypto;
+        private volatile bool _isAuthenticated;
+        private volatile bool _isViewOnly;
+        private TaskCompletionSource<bool>? _handshakeTcs;
+        private TaskCompletionSource<ClientAuthOutcome>? _authTcs;
 
         private Thread? _pollThread;
         private volatile bool _isRunning = false;
@@ -40,9 +63,20 @@ namespace VibeDesk.Network
         public event Action<IPEndPoint>? OnPunchReceived;
         public event Action<IPEndPoint>? OnPunchAckReceived;
         public event Action<bool, int, int, int, int>? OnCursorPositionReceived;
+        public event Action<string>? OnHandshakeCompleted;
+        public event Action<bool>? OnAuthenticated;
+        public event Action<AuthStatus, int>? OnAuthFailed;
+        public event Action<string>? OnMitmWarning;
 
         public const int DefaultClientPort = 15891;
         public bool IsConnected => _serverPeer != null && _serverPeer.ConnectionState == ConnectionState.Connected;
+        public bool IsAuthenticated => IsConnected && _isAuthenticated && _sessionCrypto != null;
+        public bool IsViewOnly => _isViewOnly;
+        public string? ExpectedHostVibeId { get; set; }
+        public byte[]? HostPublicKey { get; private set; }
+        public string SasDisplay => _sessionCrypto?.SasDisplay ?? string.Empty;
+        public DeviceIdentity Identity => _identity;
+
         public int PingMs { get; private set; }
         public int CurrentFps { get; private set; }
         public double IncomingKbps { get; private set; }
@@ -75,8 +109,9 @@ namespace VibeDesk.Network
             return DiscoveredStunEndPoint;
         }
 
-        public VibeClient()
+        public VibeClient(DeviceIdentity? identity = null)
         {
+            _identity = identity ?? DeviceIdentity.GenerateNew();
             _listener = new EventBasedNetListener();
             _netClient = new NetManager(_listener)
             {
@@ -94,7 +129,7 @@ namespace VibeDesk.Network
                 {
                     if (point.Port == 19302 || point.Port == 3478)
                     {
-                        var ep = VibeDesk.Network.P2P.StunResolver.ParseResponse(reader.GetRemainingBytes());
+                        var ep = StunResolver.ParseResponse(reader.GetRemainingBytes());
                         if (ep != null)
                         {
                             DiscoveredStunEndPoint = ep;
@@ -153,7 +188,21 @@ namespace VibeDesk.Network
             _listener.PeerConnectedEvent += peer =>
             {
                 _serverPeer = peer;
-                OnStatusChanged?.Invoke($"Подключено к хосту: {peer.Address}");
+                ResetCryptoState();
+                _handshakeTcs ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                // Initiate X25519 + Ed25519 handshake immediately
+                _ephemeralKeyPair = EphemeralKeyPair.Generate();
+                _clientNonce = new byte[32];
+                RandomNumberGenerator.Fill(_clientNonce);
+
+                byte[] hello = PacketBuilder.CreateHandshakeClientHello(
+                    _ephemeralKeyPair.PublicKeyBytes,
+                    _clientNonce,
+                    _identity.PublicKeyBytes);
+                peer.Send(hello, DeliveryMethod.ReliableOrdered);
+
+                OnStatusChanged?.Invoke($"Подключено к хосту: {peer.Address}. Выполняется X25519 рукопожатие...");
                 OnConnected?.Invoke();
 
                 Task.Run(() =>
@@ -177,6 +226,9 @@ namespace VibeDesk.Network
             _listener.PeerDisconnectedEvent += (peer, info) =>
             {
                 _serverPeer = null;
+                ResetCryptoState();
+                _handshakeTcs?.TrySetResult(false);
+                _authTcs?.TrySetResult(new ClientAuthOutcome { Success = false, Status = AuthStatus.Rejected, ErrorMessage = $"Отключено от хоста: {info.Reason}" });
                 try
                 {
                     _audioPlayback?.Stop();
@@ -287,6 +339,7 @@ namespace VibeDesk.Network
             }
 
             ResetPeer();
+            _handshakeTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
             StartPollThread();
 
@@ -307,6 +360,7 @@ namespace VibeDesk.Network
                 if (!Start()) return;
             }
 
+            _handshakeTcs ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             Punch(target);
         }
 
@@ -341,6 +395,71 @@ namespace VibeDesk.Network
             OnStatusChanged?.Invoke("Клиент отключен.");
         }
 
+        private void ResetCryptoState()
+        {
+            _isAuthenticated = false;
+            _isViewOnly = false;
+            _ephemeralKeyPair = null;
+            _clientNonce = null;
+            _serverNonce = null;
+            HostPublicKey = null;
+            _sessionCrypto?.Dispose();
+            _sessionCrypto = null;
+        }
+
+        public async Task<bool> WaitForHandshakeAsync(int timeoutMs = 5000)
+        {
+            if (_sessionCrypto != null) return true;
+            var tcs = _handshakeTcs;
+            if (tcs == null) return false;
+            var completed = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs));
+            return completed == tcs.Task && tcs.Task.Result;
+        }
+
+        public async Task<ClientAuthOutcome> AuthenticateAsync(AuthMode mode, string? password = null, int timeoutMs = 35000)
+        {
+            var peer = _serverPeer;
+            var crypto = _sessionCrypto;
+            if (peer == null || peer.ConnectionState != ConnectionState.Connected || crypto == null || _serverNonce == null || _clientNonce == null)
+            {
+                return new ClientAuthOutcome { Success = false, Status = AuthStatus.Rejected, ErrorMessage = "Защищённый канал не установлен." };
+            }
+
+            var tcs = new TaskCompletionSource<ClientAuthOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _authTcs = tcs;
+
+            byte[] prefix = Encoding.UTF8.GetBytes("VibeDesk-Auth-v1");
+            byte[] authMsg = new byte[prefix.Length + 32 + 32];
+            prefix.CopyTo(authMsg.AsSpan(0));
+            _serverNonce.CopyTo(authMsg.AsSpan(prefix.Length));
+            _clientNonce.CopyTo(authMsg.AsSpan(prefix.Length + 32));
+            byte[] sig = _identity.Sign(authMsg);
+
+            byte[] req = PacketBuilder.CreateAuthRequest(mode, password, sig);
+            SendEncrypted(req, DeliveryMethod.ReliableOrdered, isReliable: true);
+
+            var completed = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs));
+            if (completed != tcs.Task)
+            {
+                return new ClientAuthOutcome { Success = false, Status = AuthStatus.Timeout, ErrorMessage = "Превышено время ожидания подтверждения от хоста." };
+            }
+
+            return await tcs.Task;
+        }
+
+        private void SendEncrypted(ReadOnlySpan<byte> plaintext, DeliveryMethod deliveryMethod, bool isReliable)
+        {
+            var peer = _serverPeer;
+            var crypto = _sessionCrypto;
+            if (peer == null || peer.ConnectionState != ConnectionState.Connected || crypto == null) return;
+            try
+            {
+                byte[] encrypted = crypto.Encrypt(plaintext, isReliable);
+                peer.Send(encrypted, deliveryMethod);
+            }
+            catch { }
+        }
+
         private void ClientPollLoop()
         {
             while (_isRunning)
@@ -360,11 +479,11 @@ namespace VibeDesk.Network
                         _bytesReceivedThisSecond = 0;
                         _fpsStopwatch.Restart();
 
-                        // Send periodic ping every 1 second
-                        if (IsConnected)
+                        // Send periodic encrypted ping every 1 second once authenticated
+                        if (IsAuthenticated)
                         {
                             _lastPingSendTicks = Stopwatch.GetTimestamp();
-                            _serverPeer!.Send(PacketBuilder.CreatePing(_lastPingSendTicks), DeliveryMethod.Unreliable);
+                            SendEncrypted(PacketBuilder.CreatePing(_lastPingSendTicks), DeliveryMethod.Unreliable, isReliable: false);
                         }
                     }
                 }
@@ -377,7 +496,58 @@ namespace VibeDesk.Network
         private void ProcessIncomingPacket(NetPeer peer, NetPacketReader reader)
         {
             if (reader.AvailableBytes < 1) return;
-            var packetType = (PacketType)reader.GetByte();
+            byte firstByte = reader.PeekByte();
+
+            // 1. HandshakeServerHello (only accepted before _sessionCrypto is derived)
+            if (_sessionCrypto == null)
+            {
+                if (firstByte != (byte)PacketType.HandshakeServerHello) return;
+                reader.GetByte();
+                HandleServerHello(peer, reader);
+                return;
+            }
+
+            // 2. All post-handshake packets MUST arrive in EncryptedEnvelope
+            if (firstByte != (byte)PacketType.EncryptedEnvelope) return;
+            byte[] envelopeBytes = reader.GetRemainingBytes();
+            if (!_sessionCrypto.TryDecrypt(envelopeBytes, out byte[] plaintext) || plaintext.Length < 1)
+                return;
+
+            var innerReader = new NetDataReader(plaintext);
+            var packetType = (PacketType)innerReader.GetByte();
+
+            if (packetType == PacketType.AuthResult)
+            {
+                if (innerReader.AvailableBytes >= 6)
+                {
+                    var status = (AuthStatus)innerReader.GetByte();
+                    bool viewOnly = innerReader.GetByte() == 1;
+                    int retrySec = innerReader.GetInt();
+
+                    if (status == AuthStatus.Approved)
+                    {
+                        _isAuthenticated = true;
+                        _isViewOnly = viewOnly;
+                        OnStatusChanged?.Invoke($"🔐 Авторизация пройдена ({(viewOnly ? "Только просмотр" : "Полное управление")}).");
+                        OnAuthenticated?.Invoke(viewOnly);
+                        _authTcs?.TrySetResult(new ClientAuthOutcome { Success = true, Status = status, ViewOnly = viewOnly });
+                    }
+                    else
+                    {
+                        OnAuthFailed?.Invoke(status, retrySec);
+                        _authTcs?.TrySetResult(new ClientAuthOutcome
+                        {
+                            Success = false,
+                            Status = status,
+                            RetryAfterSeconds = retrySec
+                        });
+                    }
+                }
+                return;
+            }
+
+            // Ignore media/control packets until authenticated
+            if (!_isAuthenticated) return;
 
             switch (packetType)
             {
@@ -385,7 +555,7 @@ namespace VibeDesk.Network
                 case PacketType.VideoChunk:
                 case PacketType.VideoXorParity:
                     // Raw chunk including type byte
-                    byte[] rawData = reader.GetRemainingBytes();
+                    byte[] rawData = innerReader.GetRemainingBytes();
                     byte[] withType = new byte[rawData.Length + 1];
                     withType[0] = (byte)packetType;
                     Buffer.BlockCopy(rawData, 0, withType, 1, rawData.Length);
@@ -393,25 +563,25 @@ namespace VibeDesk.Network
                     break;
 
                 case PacketType.Pong:
-                    if (reader.AvailableBytes >= 8)
+                    if (innerReader.AvailableBytes >= 8)
                     {
-                        long sendTicks = reader.GetLong();
+                        long sendTicks = innerReader.GetLong();
                         long elapsedTicks = Stopwatch.GetTimestamp() - sendTicks;
                         PingMs = (int)((elapsedTicks * 1000.0) / Stopwatch.Frequency);
                     }
                     break;
 
                 case PacketType.ScreenInfo:
-                    if (reader.AvailableBytes >= 8)
+                    if (innerReader.AvailableBytes >= 8)
                     {
-                        RemoteWidth = reader.GetInt();
-                        RemoteHeight = reader.GetInt();
+                        RemoteWidth = innerReader.GetInt();
+                        RemoteHeight = innerReader.GetInt();
                         byte monCount = 1;
                         byte activeMon = 0;
-                        if (reader.AvailableBytes >= 2)
+                        if (innerReader.AvailableBytes >= 2)
                         {
-                            monCount = reader.GetByte();
-                            activeMon = reader.GetByte();
+                            monCount = innerReader.GetByte();
+                            activeMon = innerReader.GetByte();
                         }
                         RemoteMonitorCount = monCount;
                         RemoteActiveMonitorIndex = activeMon;
@@ -421,13 +591,13 @@ namespace VibeDesk.Network
                     break;
 
                 case PacketType.Clipboard:
-                    if (reader.AvailableBytes >= 4)
+                    if (innerReader.AvailableBytes >= 4)
                     {
-                        int textLen = reader.GetInt();
-                        if (reader.AvailableBytes >= textLen)
+                        int textLen = innerReader.GetInt();
+                        if (textLen >= 0 && innerReader.AvailableBytes >= textLen)
                         {
                             byte[] textBytes = new byte[textLen];
-                            reader.GetBytes(textBytes, textLen);
+                            innerReader.GetBytes(textBytes, textLen);
                             string text = Encoding.UTF8.GetString(textBytes);
                             OnClipboardReceived?.Invoke(text);
                         }
@@ -435,106 +605,173 @@ namespace VibeDesk.Network
                     break;
 
                 case PacketType.CursorPosition:
-                    if (reader.AvailableBytes >= 9)
+                    if (innerReader.AvailableBytes >= 9)
                     {
-                        bool visible = reader.GetByte() == 1;
-                        short curX = reader.GetShort();
-                        short curY = reader.GetShort();
-                        short screenW = reader.GetShort();
-                        short screenH = reader.GetShort();
+                        bool visible = innerReader.GetByte() == 1;
+                        short curX = innerReader.GetShort();
+                        short curY = innerReader.GetShort();
+                        short screenW = innerReader.GetShort();
+                        short screenH = innerReader.GetShort();
                         OnCursorPositionReceived?.Invoke(visible, curX, curY, screenW, screenH);
                     }
                     break;
 
                 case PacketType.AudioChunk:
-                    if (reader.AvailableBytes >= 5 && _isAudioEnabled)
+                    if (innerReader.AvailableBytes >= 5 && _isAudioEnabled)
                     {
-                        uint seq = reader.GetUInt();
-                        int opusLen = reader.AvailableBytes;
-                        byte[] opusData = reader.GetRemainingBytes();
+                        uint seq = innerReader.GetUInt();
+                        int opusLen = innerReader.AvailableBytes;
+                        byte[] opusData = innerReader.GetRemainingBytes();
                         _audioPlayback?.ProcessAudioChunk(opusData, 0, opusLen);
                     }
                     break;
             }
         }
 
+        private void HandleServerHello(NetPeer peer, NetPacketReader reader)
+        {
+            if (reader.AvailableBytes < 160 || _ephemeralKeyPair == null || _clientNonce == null)
+            {
+                _handshakeTcs?.TrySetResult(false);
+                peer.Disconnect();
+                return;
+            }
+
+            byte[] serverIdPub = new byte[32];
+            byte[] serverEphPub = new byte[32];
+            byte[] serverNonce = new byte[32];
+            byte[] signature = new byte[64];
+            reader.GetBytes(serverIdPub, 32);
+            reader.GetBytes(serverEphPub, 32);
+            reader.GetBytes(serverNonce, 32);
+            reader.GetBytes(signature, 64);
+
+            // 1. Verify ServerIdentityPub matches ExpectedHostVibeId (prevents MitM host substitution!)
+            string actualServerId = DeviceIdentity.DeriveVibeId(serverIdPub);
+            if (!string.IsNullOrWhiteSpace(ExpectedHostVibeId))
+            {
+                string expectedNorm = DeviceIdentity.NormalizeVibeId(ExpectedHostVibeId);
+                if (!string.Equals(actualServerId, expectedNorm, StringComparison.Ordinal))
+                {
+                    string warn = $"⚠️ ПРЕДУПРЕЖДЕНИЕ БЕЗОПАСНОСТИ (MitM): публичный ключ хоста ({DeviceIdentity.FormatVibeId(actualServerId)}) не соответствует ожидаемому Vibe ID ({DeviceIdentity.FormatVibeId(expectedNorm)})!";
+                    OnStatusChanged?.Invoke(warn);
+                    OnMitmWarning?.Invoke(warn);
+                    _handshakeTcs?.TrySetResult(false);
+                    peer.Disconnect();
+                    return;
+                }
+            }
+
+            // 2. Verify Ed25519 signature over X25519 handshake transcript
+            byte[] transcript = SessionCrypto.BuildHandshakeTranscript(_ephemeralKeyPair.PublicKeyBytes, serverEphPub, _clientNonce, serverNonce);
+            if (!DeviceIdentity.Verify(serverIdPub, transcript, signature))
+            {
+                string warn = "⚠️ ПРЕДУПРЕЖДЕНИЕ БЕЗОПАСНОСТИ (MitM): цифровая подпись хоста недействительна!";
+                OnStatusChanged?.Invoke(warn);
+                OnMitmWarning?.Invoke(warn);
+                _handshakeTcs?.TrySetResult(false);
+                peer.Disconnect();
+                return;
+            }
+
+            try
+            {
+                byte[] sharedSecret = _ephemeralKeyPair.ComputeSharedSecret(serverEphPub);
+                SessionCrypto crypto;
+                try
+                {
+                    crypto = SessionCrypto.CreateFromHandshake(isHost: false, sharedSecret, _clientNonce, serverNonce);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(sharedSecret);
+                }
+
+                HostPublicKey = serverIdPub;
+                _serverNonce = serverNonce;
+                _sessionCrypto = crypto;
+
+                OnStatusChanged?.Invoke($"🔐 Защищённый канал X25519+AES-GCM установлен (код сверки: {crypto.SasDisplay}).");
+                OnHandshakeCompleted?.Invoke(crypto.SasDisplay);
+                _handshakeTcs?.TrySetResult(true);
+            }
+            catch (Exception ex)
+            {
+                OnStatusChanged?.Invoke($"❌ Ошибка завершения рукопожатия: {ex.Message}");
+                _handshakeTcs?.TrySetResult(false);
+                peer.Disconnect();
+            }
+        }
+
         public void SendMouseMove(double normX, double normY)
         {
-            if (IsConnected)
+            if (IsAuthenticated && !_isViewOnly)
             {
-                byte[] packet = PacketBuilder.CreateMouseMove(normX, normY);
-                _serverPeer!.Send(packet, DeliveryMethod.Unreliable);
+                SendEncrypted(PacketBuilder.CreateMouseMove(normX, normY), DeliveryMethod.Unreliable, isReliable: false);
             }
         }
 
         public void SendMouseRelative(int deltaX, int deltaY)
         {
-            if (IsConnected)
+            if (IsAuthenticated && !_isViewOnly)
             {
-                byte[] packet = PacketBuilder.CreateMouseRelative(deltaX, deltaY);
-                _serverPeer!.Send(packet, DeliveryMethod.Unreliable);
+                SendEncrypted(PacketBuilder.CreateMouseRelative(deltaX, deltaY), DeliveryMethod.Unreliable, isReliable: false);
             }
         }
 
         public void SendMouseButton(VibeMouseButton button, bool isDown)
         {
-            if (IsConnected)
+            if (IsAuthenticated && !_isViewOnly)
             {
-                byte[] packet = PacketBuilder.CreateMouseButton(button, isDown);
-                _serverPeer!.Send(packet, DeliveryMethod.ReliableOrdered);
+                SendEncrypted(PacketBuilder.CreateMouseButton(button, isDown), DeliveryMethod.ReliableOrdered, isReliable: true);
             }
         }
 
         public void SendPli()
         {
-            if (IsConnected)
+            if (IsAuthenticated)
             {
-                _serverPeer!.Send(PacketBuilder.CreatePli(), DeliveryMethod.ReliableUnordered);
+                SendEncrypted(PacketBuilder.CreatePli(), DeliveryMethod.ReliableUnordered, isReliable: false);
             }
         }
 
         public void SendMouseWheel(int delta)
         {
-            if (IsConnected)
+            if (IsAuthenticated && !_isViewOnly)
             {
-                byte[] packet = PacketBuilder.CreateMouseWheel(delta);
-                _serverPeer!.Send(packet, DeliveryMethod.ReliableOrdered);
+                SendEncrypted(PacketBuilder.CreateMouseWheel(delta), DeliveryMethod.ReliableOrdered, isReliable: true);
             }
         }
 
         public void SendKey(ushort virtualKey, bool isDown)
         {
-            if (IsConnected)
+            if (IsAuthenticated && !_isViewOnly)
             {
-                byte[] packet = PacketBuilder.CreateKey(virtualKey, isDown);
-                _serverPeer!.Send(packet, DeliveryMethod.ReliableOrdered);
+                SendEncrypted(PacketBuilder.CreateKey(virtualKey, isDown), DeliveryMethod.ReliableOrdered, isReliable: true);
             }
         }
 
         public void SendClipboard(string text)
         {
-            if (IsConnected)
+            if (IsAuthenticated && !_isViewOnly)
             {
-                byte[] packet = PacketBuilder.CreateClipboard(text);
-                _serverPeer!.Send(packet, DeliveryMethod.ReliableOrdered);
+                SendEncrypted(PacketBuilder.CreateClipboard(text), DeliveryMethod.ReliableOrdered, isReliable: true);
             }
         }
 
         public void SendStreamSettings(float scale, int fps, int quality, int maxBitrateKbps = 0)
         {
-            if (IsConnected)
+            if (IsAuthenticated)
             {
-                byte[] packet = PacketBuilder.CreateStreamSettings(scale, fps, quality, maxBitrateKbps);
-                _serverPeer!.Send(packet, DeliveryMethod.ReliableOrdered);
+                SendEncrypted(PacketBuilder.CreateStreamSettings(scale, fps, quality, maxBitrateKbps), DeliveryMethod.ReliableOrdered, isReliable: true);
             }
         }
 
         public void SendSwitchMonitor(byte monitorIndex)
         {
-            if (IsConnected)
+            if (IsAuthenticated)
             {
-                byte[] packet = PacketBuilder.CreateSwitchMonitor(monitorIndex);
-                _serverPeer!.Send(packet, DeliveryMethod.ReliableOrdered);
+                SendEncrypted(PacketBuilder.CreateSwitchMonitor(monitorIndex), DeliveryMethod.ReliableOrdered, isReliable: true);
             }
         }
 
@@ -542,19 +779,17 @@ namespace VibeDesk.Network
         {
             _isAudioEnabled = enableAudio;
             _audioPlayback?.SetMuted(!enableAudio);
-            if (IsConnected)
+            if (IsAuthenticated)
             {
-                byte[] packet = PacketBuilder.CreateAudioControl(enableAudio);
-                _serverPeer!.Send(packet, DeliveryMethod.ReliableOrdered);
+                SendEncrypted(PacketBuilder.CreateAudioControl(enableAudio), DeliveryMethod.ReliableOrdered, isReliable: true);
             }
         }
 
         public void SendStreamMode(byte mode)
         {
-            if (IsConnected)
+            if (IsAuthenticated)
             {
-                byte[] packet = PacketBuilder.CreateStreamMode(mode);
-                _serverPeer!.Send(packet, DeliveryMethod.ReliableOrdered);
+                SendEncrypted(PacketBuilder.CreateStreamMode(mode), DeliveryMethod.ReliableOrdered, isReliable: true);
             }
         }
 
@@ -584,10 +819,10 @@ namespace VibeDesk.Network
 
         public void SendVideoNack(uint frameId, ReadOnlyMemory<ushort> missingChunkIndices)
         {
-            if (IsConnected && missingChunkIndices.Length > 0)
+            if (IsAuthenticated && missingChunkIndices.Length > 0)
             {
                 byte[] nackPacket = PacketBuilder.CreateVideoNack(frameId, missingChunkIndices.Span);
-                _serverPeer!.Send(nackPacket, DeliveryMethod.Unreliable);
+                SendEncrypted(nackPacket, DeliveryMethod.Unreliable, isReliable: false);
             }
         }
 

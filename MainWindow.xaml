@@ -432,6 +432,9 @@
 
                     <!-- Right: Quick actions -->
                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="BtnSecurity" Style="{StaticResource SecondaryButton}" Content="Безопасность"
+                                Margin="0,0,10,0" Padding="16,8" Click="BtnSecurity_Click"
+                                ToolTip="Настройки безопасности, пароля доступа и доверенных устройств"/>
                         <Button x:Name="BtnFirewall" Style="{StaticResource SecondaryButton}" Content="Брандмауэр"
                                 Margin="0,0,10,0" Padding="16,8" Click="BtnFirewall_Click"
                                 ToolTip="Разрешить входящие подключения в Брандмауэре Windows"/>
@@ -676,7 +679,7 @@
                                              Content="Подключиться" Click="BtnConnect_Click"
                                              Padding="26,11"/>
                                 </Grid>
-                                <TextBlock Text="Введите Vibe ID или IP:порт удаленного компьютера."
+                                <TextBlock Text="Введите Vibe ID (XXX-XXX-XXX) или IP:порт удаленного компьютера."
                                            Foreground="{DynamicResource TextSecondary}" FontSize="11" Margin="2,6,0,0"/>
                             </StackPanel>
 
