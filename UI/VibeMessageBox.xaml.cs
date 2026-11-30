@@ -96,28 +96,25 @@ namespace VibeDesk.UI
                 dlg.BtnOk.Content = "Понятно";
             }
 
-            // Configure Icon & Styling
+            // Configure Icon & Styling (Silver Neumorphism)
             switch (icon)
             {
                 case MessageBoxImage.Warning:
-                    dlg.IconBadge.Background = new SolidColorBrush(Color.FromArgb(0x28, 0xE5, 0xA9, 0x6A));
-                    dlg.IconBadge.BorderBrush = new SolidColorBrush(Color.FromArgb(0x80, 0xE5, 0xA9, 0x6A));
-                    dlg.IconPath.Fill = new SolidColorBrush(Color.FromRgb(0xE5, 0xA9, 0x6A));
+                    dlg.TitleDot.Background = new SolidColorBrush(Color.FromRgb(0xB4, 0x53, 0x09));
+                    dlg.IconPath.Fill = new SolidColorBrush(Color.FromRgb(0xB4, 0x53, 0x09));
                     dlg.IconPath.Data = Geometry.Parse("M12 2L1 21h22L12 2zm1 14h-2v-2h2v2zm0-4h-2V7h2v5z");
                     break;
 
                 case MessageBoxImage.Error:
-                    dlg.IconBadge.Background = new SolidColorBrush(Color.FromArgb(0x28, 0xD9, 0x53, 0x4F));
-                    dlg.IconBadge.BorderBrush = new SolidColorBrush(Color.FromArgb(0x80, 0xD9, 0x53, 0x4F));
-                    dlg.IconPath.Fill = new SolidColorBrush(Color.FromRgb(0xE8, 0x65, 0x62));
+                    dlg.TitleDot.Background = new SolidColorBrush(Color.FromRgb(0xB9, 0x1C, 0x1C));
+                    dlg.IconPath.Fill = new SolidColorBrush(Color.FromRgb(0xB9, 0x1C, 0x1C));
                     dlg.IconPath.Data = Geometry.Parse("M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm5 13.59L15.59 17 12 13.41 8.41 17 7 15.59 10.59 12 7 8.41 8.41 7 12 10.59 15.59 7 17 8.41 13.41 12 17 15.59z");
                     break;
 
                 case MessageBoxImage.Information:
                 default:
-                    dlg.IconBadge.Background = new SolidColorBrush(Color.FromArgb(0x28, 0xC2, 0xA8, 0x78));
-                    dlg.IconBadge.BorderBrush = new SolidColorBrush(Color.FromArgb(0x80, 0xC2, 0xA8, 0x78));
-                    dlg.IconPath.Fill = new SolidColorBrush(Color.FromRgb(0xC2, 0xA8, 0x78));
+                    dlg.TitleDot.Background = new SolidColorBrush(Color.FromRgb(0x08, 0x08, 0x08));
+                    dlg.IconPath.Fill = new SolidColorBrush(Color.FromRgb(0x08, 0x08, 0x08));
                     dlg.IconPath.Data = Geometry.Parse("M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z");
                     break;
             }

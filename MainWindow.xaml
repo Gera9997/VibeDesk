@@ -11,77 +11,66 @@
         Icon="Assets/icon.ico">
 
     <Window.Resources>
-        <!-- Silver Neumorphism Palette (Softened highlights and shadows) -->
+        <!-- Silver Neumorphism Palette (Seamless 3D Extrusion, Zero Outlines) -->
         <SolidColorBrush x:Key="WindowBg" Color="#BFC3C7"/>
         <SolidColorBrush x:Key="HeaderBg" Color="#BFC3C7"/>
-        <SolidColorBrush x:Key="HeaderBorder" Color="#3BFFFFFF"/>
         <SolidColorBrush x:Key="FooterBg" Color="#BFC3C7"/>
-        <SolidColorBrush x:Key="FooterBorder" Color="#3BFFFFFF"/>
-        <SolidColorBrush x:Key="GlassPanelBg" Color="#BFC3C7"/>
-        <SolidColorBrush x:Key="GlassPanelBorder" Color="#3BFFFFFF"/>
+        <LinearGradientBrush x:Key="GlassPanelBg" StartPoint="0,0" EndPoint="1,1">
+            <GradientStop Color="#C4C8CC" Offset="0.0"/>
+            <GradientStop Color="#BFC3C7" Offset="0.5"/>
+            <GradientStop Color="#BABEC2" Offset="1.0"/>
+        </LinearGradientBrush>
         <SolidColorBrush x:Key="AccentColor" Color="#080808"/>
-        <LinearGradientBrush x:Key="PrimaryBtnBg" StartPoint="0,0" EndPoint="1,1">
-            <GradientStop Color="#161616" Offset="0.0"/>
-            <GradientStop Color="#080808" Offset="1.0"/>
+        <LinearGradientBrush x:Key="SecondaryBtnBg" StartPoint="0,0" EndPoint="1,1">
+            <GradientStop Color="#C6CACF" Offset="0.0"/>
+            <GradientStop Color="#BFC3C7" Offset="0.55"/>
+            <GradientStop Color="#B8BCC0" Offset="1.0"/>
         </LinearGradientBrush>
-        <SolidColorBrush x:Key="PrimaryBtnFg" Color="#BFC3C7"/>
-        <SolidColorBrush x:Key="PrimaryBtnBorder" Color="#26FFFFFF"/>
-        <LinearGradientBrush x:Key="PrimaryBtnHoverBg" StartPoint="0,0" EndPoint="1,1">
-            <GradientStop Color="#242424" Offset="0.0"/>
-            <GradientStop Color="#121212" Offset="1.0"/>
-        </LinearGradientBrush>
-        <SolidColorBrush x:Key="PrimaryBtnHoverBorder" Color="#3DFFFFFF"/>
-        <LinearGradientBrush x:Key="PrimaryBtnPressedBg" StartPoint="0,0" EndPoint="1,1">
-            <GradientStop Color="#080808" Offset="0.0"/>
-            <GradientStop Color="#161616" Offset="1.0"/>
-        </LinearGradientBrush>
-        <SolidColorBrush x:Key="PrimaryBtnPressedBorder" Color="#1AFFFFFF"/>
-        <SolidColorBrush x:Key="SecondaryBtnBg" Color="#BFC3C7"/>
-        <SolidColorBrush x:Key="SecondaryBtnBorder" Color="#42FFFFFF"/>
         <SolidColorBrush x:Key="SecondaryBtnFg" Color="#080808"/>
-        <SolidColorBrush x:Key="SecondaryBtnHoverBg" Color="#C8CCD1"/>
-        <SolidColorBrush x:Key="SecondaryBtnHoverBorder" Color="#66FFFFFF"/>
-        <SolidColorBrush x:Key="SecondaryBtnPressedBg" Color="#B4B8BC"/>
-        <SolidColorBrush x:Key="SecondaryBtnPressedBorder" Color="#2EFFFFFF"/>
-        <SolidColorBrush x:Key="ModernTextBoxBg" Color="#B8BCBF"/>
-        <SolidColorBrush x:Key="ModernTextBoxBorder" Color="#2BFFFFFF"/>
+        <LinearGradientBrush x:Key="SecondaryBtnHoverBg" StartPoint="0,0" EndPoint="1,1">
+            <GradientStop Color="#CBD0D4" Offset="0.0"/>
+            <GradientStop Color="#C4C8CC" Offset="0.55"/>
+            <GradientStop Color="#BDC1C5" Offset="1.0"/>
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="RecessedBtnBg" StartPoint="0,0" EndPoint="1,1">
+            <GradientStop Color="#B4B8BC" Offset="0.0"/>
+            <GradientStop Color="#BFC3C7" Offset="1.0"/>
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="RecessedSurfaceBg" StartPoint="0,0" EndPoint="1,1">
+            <GradientStop Color="#B6BABE" Offset="0.0"/>
+            <GradientStop Color="#BEC2C6" Offset="1.0"/>
+        </LinearGradientBrush>
         <SolidColorBrush x:Key="ModernTextBoxFg" Color="#080808"/>
         <SolidColorBrush x:Key="LogBoxBg" Color="#B8BCBF"/>
-        <SolidColorBrush x:Key="LogBoxBorder" Color="#2BFFFFFF"/>
         <SolidColorBrush x:Key="LogBoxFg" Color="#080808"/>
         <SolidColorBrush x:Key="TextPrimary" Color="#080808"/>
         <SolidColorBrush x:Key="TextSecondary" Color="#94080808"/>
         <SolidColorBrush x:Key="TextMuted" Color="#6B080808"/>
-        <SolidColorBrush x:Key="RecentItemBg" Color="#BFC3C7"/>
-        <SolidColorBrush x:Key="RecentItemBorder" Color="#3BFFFFFF"/>
-        <SolidColorBrush x:Key="RecentItemHoverBg" Color="#C8CCD1"/>
-        <SolidColorBrush x:Key="RecentItemHoverBorder" Color="#66FFFFFF"/>
-        <SolidColorBrush x:Key="ThumbnailBg" Color="#BFC3C7"/>
-        <SolidColorBrush x:Key="ThumbnailBorder" Color="#30FFFFFF"/>
-        <SolidColorBrush x:Key="ArrowBtnBg" Color="#BFC3C7"/>
-        <SolidColorBrush x:Key="ArrowBtnBorder" Color="#42FFFFFF"/>
-        <SolidColorBrush x:Key="ArrowBtnHoverBg" Color="#C8CCD1"/>
-        <SolidColorBrush x:Key="ArrowBtnHoverBorder" Color="#66FFFFFF"/>
-        <SolidColorBrush x:Key="BadgeBg" Color="#B8BCBF"/>
-        <SolidColorBrush x:Key="BadgeBorder" Color="#38FFFFFF"/>
-        <SolidColorBrush x:Key="RecessedBg" Color="#B8BCBF"/>
-        <SolidColorBrush x:Key="InsetBevelBorder" Color="#2BFFFFFF"/>
+        <LinearGradientBrush x:Key="RecentItemBg" StartPoint="0,0" EndPoint="1,1">
+            <GradientStop Color="#C4C8CC" Offset="0.0"/>
+            <GradientStop Color="#BFC3C7" Offset="0.5"/>
+            <GradientStop Color="#BABEC2" Offset="1.0"/>
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="RecentItemHoverBg" StartPoint="0,0" EndPoint="1,1">
+            <GradientStop Color="#C9CDD1" Offset="0.0"/>
+            <GradientStop Color="#C3C7CB" Offset="1.0"/>
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="ArrowBtnBg" StartPoint="0,0" EndPoint="1,1">
+            <GradientStop Color="#C6CACF" Offset="0.0"/>
+            <GradientStop Color="#B9BDC1" Offset="1.0"/>
+        </LinearGradientBrush>
+        <SolidColorBrush x:Key="BadgeBg" Color="#B7BBC0"/>
 
         <!-- Softened Neumorphic Physics Colors for Dual Drop Shadows -->
         <Color x:Key="ShadowLightColor">#FFFFFF</Color>
         <Color x:Key="ShadowDarkColor">#080808</Color>
         <Color x:Key="BtnShadowLightColor">#FFFFFF</Color>
         <Color x:Key="BtnShadowDarkColor">#080808</Color>
-        <Color x:Key="PrimaryLightColor">#FFFFFF</Color>
-        <Color x:Key="PrimaryDarkColor">#080808</Color>
-        <Color x:Key="InsetTopDarkColor">#29080808</Color>
-        <Color x:Key="InsetTopMidColor">#12080808</Color>
-        <Color x:Key="InsetBotLightColor">#45FFFFFF</Color>
         <Color x:Key="RecentFadeStartColor">#00BFC3C7</Color>
         <Color x:Key="RecentFadeMidColor">#A0BFC3C7</Color>
         <Color x:Key="RecentFadeEndColor">#FFBFC3C7</Color>
 
-        <!-- Convex Container / Section Panel: Extruded from solid silver sheet with soft dual shadows & bevel -->
+        <!-- Convex Container / Section Panel: Borderless 3D extrusion from solid silver sheet -->
         <Style x:Key="GlassPanel" TargetType="ContentControl">
             <Setter Property="Margin" Value="10"/>
             <Setter Property="IsTabStop" Value="False"/>
@@ -91,16 +80,16 @@
                     <ControlTemplate TargetType="ContentControl">
                         <Grid>
                             <!-- Top-Left Light Highlight Shadow -->
-                            <Border CornerRadius="22" Background="{DynamicResource GlassPanelBg}">
+                            <Border CornerRadius="22" Background="#BFC3C7">
                                 <Border.Effect>
                                     <DropShadowEffect Direction="135" ShadowDepth="6" BlurRadius="16"
                                                       Color="{DynamicResource ShadowLightColor}"
-                                                      Opacity="0.42"
+                                                      Opacity="0.48"
                                                       RenderingBias="Performance"/>
                                 </Border.Effect>
                             </Border>
                             <!-- Bottom-Right Dark Shadow -->
-                            <Border CornerRadius="22" Background="{DynamicResource GlassPanelBg}">
+                            <Border CornerRadius="22" Background="#BFC3C7">
                                 <Border.Effect>
                                     <DropShadowEffect Direction="315" ShadowDepth="6" BlurRadius="16"
                                                       Color="{DynamicResource ShadowDarkColor}"
@@ -108,10 +97,9 @@
                                                       RenderingBias="Performance"/>
                                 </Border.Effect>
                             </Border>
-                            <!-- Top Surface with Micro-Bevel -->
+                            <!-- Borderless Sculpted Top Surface -->
                             <Border Background="{DynamicResource GlassPanelBg}"
-                                    BorderBrush="{DynamicResource GlassPanelBorder}"
-                                    BorderThickness="1"
+                                    BorderThickness="0"
                                     CornerRadius="22"
                                     Padding="22">
                                 <ContentPresenter/>
@@ -122,163 +110,103 @@
             </Setter>
         </Style>
 
-        <!-- Primary Action Button: Hard inversion deep obsidian black #080808 with silver text & soft dual shadows -->
-        <Style x:Key="PrimaryButton" TargetType="Button">
-            <Setter Property="Background" Value="{DynamicResource PrimaryBtnBg}"/>
-            <Setter Property="Foreground" Value="{DynamicResource PrimaryBtnFg}"/>
-            <Setter Property="BorderBrush" Value="{DynamicResource PrimaryBtnBorder}"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="FontWeight" Value="Bold"/>
-            <Setter Property="FontSize" Value="14"/>
-            <Setter Property="Padding" Value="24,12"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Grid x:Name="PriRoot" RenderTransformOrigin="0.5,0.5">
-                            <!-- Top-Left Light Highlight -->
-                            <Border x:Name="PriLightShadow"
-                                    Background="{TemplateBinding Background}"
-                                    CornerRadius="12">
-                                <Border.Effect>
-                                    <DropShadowEffect Direction="135" ShadowDepth="4" BlurRadius="10"
-                                                      Color="{DynamicResource PrimaryLightColor}"
-                                                      Opacity="0.38"
-                                                      RenderingBias="Performance"/>
-                                </Border.Effect>
-                            </Border>
-
-                            <!-- Bottom-Right Dark Shadow -->
-                            <Border x:Name="PriDarkShadow"
-                                    Background="{TemplateBinding Background}"
-                                    CornerRadius="12">
-                                <Border.Effect>
-                                    <DropShadowEffect Direction="315" ShadowDepth="4" BlurRadius="12"
-                                                      Color="{DynamicResource PrimaryDarkColor}"
-                                                      Opacity="0.24"
-                                                      RenderingBias="Performance"/>
-                                </Border.Effect>
-                            </Border>
-
-                            <!-- Obsidian Black Button Surface -->
-                            <Border x:Name="PriBorder"
-                                    Background="{TemplateBinding Background}"
-                                    BorderBrush="{TemplateBinding BorderBrush}"
-                                    BorderThickness="{TemplateBinding BorderThickness}"
-                                    CornerRadius="12"
-                                    Padding="{TemplateBinding Padding}">
-                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                            </Border>
-                        </Grid>
-
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="PriBorder" Property="Background" Value="{DynamicResource PrimaryBtnHoverBg}"/>
-                                <Setter TargetName="PriBorder" Property="BorderBrush" Value="{DynamicResource PrimaryBtnHoverBorder}"/>
-                            </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="PriRoot" Property="RenderTransform">
-                                    <Setter.Value>
-                                        <ScaleTransform ScaleX="0.985" ScaleY="0.985"/>
-                                    </Setter.Value>
-                                </Setter>
-                                <Setter TargetName="PriBorder" Property="Background" Value="{DynamicResource PrimaryBtnPressedBg}"/>
-                                <Setter TargetName="PriLightShadow" Property="Visibility" Value="Collapsed"/>
-                                <Setter TargetName="PriDarkShadow" Property="Opacity" Value="0.25"/>
-                            </Trigger>
-                            <Trigger Property="IsEnabled" Value="False">
-                                <Setter TargetName="PriBorder" Property="Opacity" Value="0.4"/>
-                                <Setter TargetName="PriLightShadow" Property="Opacity" Value="0.1"/>
-                                <Setter TargetName="PriDarkShadow" Property="Opacity" Value="0.1"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <!-- Convex Interactive Buttons: Silver tactile button with soft dual shadows, bevel, and active deboss -->
+        <!-- Convex Interactive Buttons: Borderless silver tactile button with real blurred inset on press -->
         <Style x:Key="SecondaryButton" TargetType="Button">
             <Setter Property="Background" Value="{DynamicResource SecondaryBtnBg}"/>
             <Setter Property="Foreground" Value="{DynamicResource SecondaryBtnFg}"/>
-            <Setter Property="BorderBrush" Value="{DynamicResource SecondaryBtnBorder}"/>
             <Setter Property="FontSize" Value="12"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Padding" Value="16,8"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Grid x:Name="SecRoot" RenderTransformOrigin="0.5,0.5">
+                        <Grid x:Name="SecRoot">
                             <!-- Convex State: Top-Left Specular Light Highlight -->
                             <Border x:Name="SecLightShadow"
-                                    Background="{TemplateBinding Background}"
+                                    Background="#BFC3C7"
                                     CornerRadius="12">
                                 <Border.Effect>
                                     <DropShadowEffect Direction="135" ShadowDepth="3" BlurRadius="9"
                                                       Color="{DynamicResource BtnShadowLightColor}"
-                                                      Opacity="0.45"
+                                                      Opacity="0.52"
                                                       RenderingBias="Performance"/>
                                 </Border.Effect>
                             </Border>
 
                             <!-- Convex State: Bottom-Right Dark Shadow -->
                             <Border x:Name="SecDarkShadow"
-                                    Background="{TemplateBinding Background}"
+                                    Background="#BFC3C7"
                                     CornerRadius="12">
                                 <Border.Effect>
                                     <DropShadowEffect Direction="315" ShadowDepth="3" BlurRadius="9"
                                                       Color="{DynamicResource BtnShadowDarkColor}"
-                                                      Opacity="0.16"
+                                                      Opacity="0.17"
                                                       RenderingBias="Performance"/>
                                 </Border.Effect>
                             </Border>
 
-                            <!-- Debossed Inset Plate (Instant transition on IsPressed=True) -->
-                            <Border x:Name="SecInsetPlate"
-                                    Background="{DynamicResource RecessedBg}"
-                                    CornerRadius="12"
-                                    Opacity="0"
-                                    BorderThickness="1">
-                                <Border.BorderBrush>
-                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                                        <GradientStop Color="#2B080808" Offset="0.0"/>
-                                        <GradientStop Color="#10080808" Offset="0.3"/>
-                                        <GradientStop Color="#30FFFFFF" Offset="1.0"/>
-                                    </LinearGradientBrush>
-                                </Border.BorderBrush>
-                            </Border>
-
-                            <!-- Top Surface with Micro-Bevel -->
+                            <!-- Convex Surface (Borderless) -->
                             <Border x:Name="SecBorder"
                                     Background="{TemplateBinding Background}"
-                                    BorderBrush="{TemplateBinding BorderBrush}"
-                                    BorderThickness="{TemplateBinding BorderThickness}"
-                                    CornerRadius="12"
-                                    Padding="{TemplateBinding Padding}">
-                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                            </Border>
+                                    BorderThickness="0"
+                                    CornerRadius="12"/>
+
+                            <!-- Debossed / Pressed Inset Surface (Dark shadow top-left, light reflection bottom-right) -->
+                            <Grid x:Name="SecInsetPlate"
+                                  Opacity="0"
+                                  local:ClipHelper.CornerRadius="12"
+                                  IsHitTestVisible="False">
+                                <Border Background="{DynamicResource RecessedBtnBg}" CornerRadius="12"/>
+                                <!-- Top-Left Dark Inner Shadow -->
+                                <Border Margin="-6,-6,0,0"
+                                        BorderThickness="6,6,0,0"
+                                        BorderBrush="#080808"
+                                        CornerRadius="14"
+                                        Opacity="0.28">
+                                    <Border.Effect>
+                                        <BlurEffect Radius="7"/>
+                                    </Border.Effect>
+                                </Border>
+                                <!-- Bottom-Right Light Inner Highlight -->
+                                <Border Margin="0,0,-6,-6"
+                                        BorderThickness="0,0,6,6"
+                                        BorderBrush="#FFFFFF"
+                                        CornerRadius="14"
+                                        Opacity="0.72">
+                                    <Border.Effect>
+                                        <BlurEffect Radius="7"/>
+                                    </Border.Effect>
+                                </Border>
+                            </Grid>
+
+                            <!-- Content stays visible in all states and presses down slightly -->
+                            <ContentPresenter x:Name="SecContent"
+                                              Margin="{TemplateBinding Padding}"
+                                              HorizontalAlignment="Center"
+                                              VerticalAlignment="Center"/>
                         </Grid>
 
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="SecBorder" Property="Background" Value="{DynamicResource SecondaryBtnHoverBg}"/>
-                                <Setter TargetName="SecBorder" Property="BorderBrush" Value="{DynamicResource SecondaryBtnHoverBorder}"/>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="SecRoot" Property="RenderTransform">
-                                    <Setter.Value>
-                                        <ScaleTransform ScaleX="0.985" ScaleY="0.985"/>
-                                    </Setter.Value>
-                                </Setter>
                                 <Setter TargetName="SecLightShadow" Property="Visibility" Value="Collapsed"/>
                                 <Setter TargetName="SecDarkShadow" Property="Visibility" Value="Collapsed"/>
                                 <Setter TargetName="SecBorder" Property="Opacity" Value="0"/>
                                 <Setter TargetName="SecInsetPlate" Property="Opacity" Value="1"/>
+                                <Setter TargetName="SecContent" Property="RenderTransform">
+                                    <Setter.Value>
+                                        <TranslateTransform X="0.5" Y="1.2"/>
+                                    </Setter.Value>
+                                </Setter>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter TargetName="SecBorder" Property="Opacity" Value="0.45"/>
+                                <Setter TargetName="SecContent" Property="Opacity" Value="0.45"/>
                                 <Setter TargetName="SecLightShadow" Property="Opacity" Value="0.2"/>
                                 <Setter TargetName="SecDarkShadow" Property="Opacity" Value="0.2"/>
                             </Trigger>
@@ -288,13 +216,20 @@
             </Setter>
         </Style>
 
+        <!-- Primary Action Button: Regular silver neumorphic button matching all other buttons -->
+        <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="FontSize" Value="13.5"/>
+            <Setter Property="Padding" Value="26,11"/>
+        </Style>
+
         <Style x:Key="ActionButton" TargetType="Button" BasedOn="{StaticResource SecondaryButton}"/>
 
-        <!-- Debossed / Inset Modern TextBox (Recessed stamped container with inner shadow) -->
+        <!-- Debossed / Inset Modern TextBox (Borderless recessed cavity with soft blurred inner shadow) -->
         <Style x:Key="ModernTextBox" TargetType="TextBox">
-            <Setter Property="Background" Value="{DynamicResource ModernTextBoxBg}"/>
+            <Setter Property="Background" Value="{DynamicResource RecessedSurfaceBg}"/>
             <Setter Property="Foreground" Value="{DynamicResource ModernTextBoxFg}"/>
-            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="FontSize" Value="15"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
             <Setter Property="Padding" Value="16,11"/>
@@ -303,52 +238,55 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TextBox">
-                        <!-- Outer Bevel Rim -->
-                        <Border CornerRadius="16"
-                                BorderBrush="{DynamicResource InsetBevelBorder}"
-                                BorderThickness="1"
-                                Background="{TemplateBinding Background}">
-                            <Grid>
-                                <!-- Inset Inner Shadow Gradient (Top-Left Dark, Bottom-Right Light) -->
-                                <Border CornerRadius="15" BorderThickness="1.5" IsHitTestVisible="False">
-                                    <Border.BorderBrush>
-                                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                                            <GradientStop Color="{DynamicResource InsetTopDarkColor}" Offset="0.0"/>
-                                            <GradientStop Color="{DynamicResource InsetTopMidColor}" Offset="0.25"/>
-                                            <GradientStop Color="Transparent" Offset="0.5"/>
-                                            <GradientStop Color="{DynamicResource InsetBotLightColor}" Offset="1.0"/>
-                                        </LinearGradientBrush>
-                                    </Border.BorderBrush>
-                                </Border>
-
-                                <ScrollViewer x:Name="PART_ContentHost" Padding="{TemplateBinding Padding}"/>
-                            </Grid>
-                        </Border>
+                        <Grid local:ClipHelper.CornerRadius="16">
+                            <Border CornerRadius="16" Background="{TemplateBinding Background}"/>
+                            <!-- Top-Left Dark Inner Shadow -->
+                            <Border Margin="-6,-6,0,0"
+                                    BorderThickness="6,6,0,0"
+                                    BorderBrush="#080808"
+                                    CornerRadius="18"
+                                    Opacity="0.22"
+                                    IsHitTestVisible="False">
+                                <Border.Effect>
+                                    <BlurEffect Radius="8"/>
+                                </Border.Effect>
+                            </Border>
+                            <!-- Bottom-Right Light Inner Highlight -->
+                            <Border Margin="0,0,-6,-6"
+                                    BorderThickness="0,0,6,6"
+                                    BorderBrush="#FFFFFF"
+                                    CornerRadius="18"
+                                    Opacity="0.62"
+                                    IsHitTestVisible="False">
+                                <Border.Effect>
+                                    <BlurEffect Radius="8"/>
+                                </Border.Effect>
+                            </Border>
+                            <ScrollViewer x:Name="PART_ContentHost" Padding="{TemplateBinding Padding}"/>
+                        </Grid>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
         </Style>
 
-        <!-- Dark / Silver Styled ComboBox -->
+        <!-- Silver Styled ComboBox -->
         <Style TargetType="ComboBox">
-            <Setter Property="Background" Value="{DynamicResource SecondaryBtnBg}"/>
+            <Setter Property="Background" Value="#BFC3C7"/>
             <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
-            <Setter Property="BorderBrush" Value="{DynamicResource SecondaryBtnBorder}"/>
-            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Padding" Value="8,4"/>
         </Style>
 
         <Style TargetType="ComboBoxItem">
-            <Setter Property="Background" Value="{DynamicResource SecondaryBtnBg}"/>
+            <Setter Property="Background" Value="#BFC3C7"/>
             <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
             <Setter Property="Padding" Value="6,4"/>
         </Style>
 
-        <!-- Recent Connection Item: Convex Tactile Card with Soft Dual Shadows and Rounded Content Clipping -->
+        <!-- Recent Connection Item: Borderless Convex Card with Soft Dual Shadows and Rounded Clipping -->
         <Style x:Key="RecentItemStyle" TargetType="ListBoxItem">
             <Setter Property="Background" Value="{DynamicResource RecentItemBg}"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="BorderBrush" Value="{DynamicResource RecentItemBorder}"/>
+            <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Padding" Value="0"/>
             <Setter Property="Margin" Value="8,6,8,10"/>
             <Setter Property="Cursor" Value="Hand"/>
@@ -359,19 +297,19 @@
                         <Grid x:Name="CardRoot">
                             <!-- Top-Left Light Highlight Shadow -->
                             <Border x:Name="ItemLightShadow"
-                                    Background="{TemplateBinding Background}"
+                                    Background="#BFC3C7"
                                     CornerRadius="16">
                                 <Border.Effect>
                                     <DropShadowEffect Direction="135" ShadowDepth="4" BlurRadius="9"
                                                       Color="{DynamicResource ShadowLightColor}"
-                                                      Opacity="0.40"
+                                                      Opacity="0.45"
                                                       RenderingBias="Performance"/>
                                 </Border.Effect>
                             </Border>
 
                             <!-- Bottom-Right Dark Shadow -->
                             <Border x:Name="ItemDarkShadow"
-                                    Background="{TemplateBinding Background}"
+                                    Background="#BFC3C7"
                                     CornerRadius="16">
                                 <Border.Effect>
                                     <DropShadowEffect Direction="315" ShadowDepth="4" BlurRadius="9"
@@ -384,10 +322,9 @@
                             <!-- Main Card Surface with Rounded Corners and True Rounded Content Clipping -->
                             <Border x:Name="ItemCard"
                                     Background="{TemplateBinding Background}"
-                                    BorderBrush="{TemplateBinding BorderBrush}"
-                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    BorderThickness="0"
                                     CornerRadius="16">
-                                <Grid local:ClipHelper.CornerRadius="15">
+                                <Grid local:ClipHelper.CornerRadius="16">
                                     <ContentPresenter/>
                                 </Grid>
                             </Border>
@@ -395,10 +332,6 @@
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="ItemCard" Property="Background" Value="{DynamicResource RecentItemHoverBg}"/>
-                                <Setter TargetName="ItemCard" Property="BorderBrush" Value="{DynamicResource RecentItemHoverBorder}"/>
-                            </Trigger>
-                            <Trigger Property="IsSelected" Value="True">
-                                <Setter TargetName="ItemCard" Property="BorderBrush" Value="{DynamicResource TextPrimary}"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -424,8 +357,8 @@
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
-            <!-- Header: strict 3-column layout so version and buttons NEVER collide -->
-            <Border Grid.Row="0" Background="{DynamicResource HeaderBg}" BorderBrush="{DynamicResource HeaderBorder}" BorderThickness="0,0,0,1" Padding="24,14">
+            <!-- Header: Borderless seamless silver header -->
+            <Border Grid.Row="0" Background="{DynamicResource HeaderBg}" BorderThickness="0" Padding="24,14">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
@@ -437,7 +370,7 @@
                     <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                         <TextBlock Text="Vibe" Foreground="{DynamicResource TextPrimary}" FontSize="20" FontWeight="ExtraBold" VerticalAlignment="Center"/>
                         <TextBlock Text="Desk" Foreground="{DynamicResource TextPrimary}" FontSize="20" FontWeight="Light" VerticalAlignment="Center"/>
-                        <Border Background="{DynamicResource BadgeBg}" BorderBrush="{DynamicResource BadgeBorder}" BorderThickness="1" CornerRadius="8"
+                        <Border Background="{DynamicResource BadgeBg}" BorderThickness="0" CornerRadius="8"
                                 Padding="8,3" Margin="12,0,0,0" VerticalAlignment="Center">
                             <TextBlock x:Name="TxtAppVersion" Text="v1.6.0" Foreground="{DynamicResource TextPrimary}" FontSize="11" FontWeight="SemiBold"/>
                         </Border>
@@ -455,10 +388,13 @@
                 </Grid>
             </Border>
 
-            <!-- Update Notification Banner -->
+            <!-- Update Notification Banner (Borderless silver neumorphic panel) -->
             <Border x:Name="BannerUpdate" Grid.Row="1" Visibility="Collapsed"
-                    Background="{DynamicResource HeaderBg}" BorderBrush="{DynamicResource AccentColor}" BorderThickness="1"
-                    CornerRadius="8" Margin="14,10,14,0" Padding="16,12">
+                    Background="{DynamicResource GlassPanelBg}" BorderThickness="0"
+                    CornerRadius="16" Margin="24,4,24,4" Padding="16,12">
+                <Border.Effect>
+                    <DropShadowEffect Direction="315" ShadowDepth="4" BlurRadius="12" Color="#080808" Opacity="0.16" RenderingBias="Performance"/>
+                </Border.Effect>
                 <DockPanel LastChildFill="True">
                     <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
                         <Button x:Name="BtnApplyUpdate" Style="{StaticResource PrimaryButton}"
@@ -590,27 +526,26 @@
                                                                FontSize="11" Margin="16.5,4,0,0"/>
                                                 </StackPanel>
 
-                                                <!-- Volumetric Circular Arrow Button with Soft Dual Shadows -->
+                                                <!-- Volumetric Circular Arrow Button with Soft Dual Shadows (Borderless) -->
                                                 <Grid Grid.Column="2" Width="32" Height="32" VerticalAlignment="Center">
-                                                    <Border CornerRadius="16" Background="{DynamicResource ArrowBtnBg}">
+                                                    <Border CornerRadius="16" Background="#BFC3C7">
                                                         <Border.Effect>
-                                                            <DropShadowEffect Direction="135" ShadowDepth="2" BlurRadius="5"
+                                                            <DropShadowEffect Direction="135" ShadowDepth="2" BlurRadius="6"
                                                                               Color="{DynamicResource BtnShadowLightColor}"
-                                                                              Opacity="0.40"
+                                                                              Opacity="0.48"
                                                                               RenderingBias="Performance"/>
                                                         </Border.Effect>
                                                     </Border>
-                                                    <Border CornerRadius="16" Background="{DynamicResource ArrowBtnBg}">
+                                                    <Border CornerRadius="16" Background="#BFC3C7">
                                                         <Border.Effect>
-                                                            <DropShadowEffect Direction="315" ShadowDepth="2" BlurRadius="5"
+                                                            <DropShadowEffect Direction="315" ShadowDepth="2" BlurRadius="6"
                                                                               Color="{DynamicResource BtnShadowDarkColor}"
                                                                               Opacity="0.16"
                                                                               RenderingBias="Performance"/>
                                                         </Border.Effect>
                                                     </Border>
                                                     <Border CornerRadius="16" Background="{DynamicResource ArrowBtnBg}"
-                                                            BorderBrush="{DynamicResource ArrowBtnBorder}"
-                                                            BorderThickness="1">
+                                                            BorderThickness="0">
                                                         <TextBlock Text="→" Foreground="{DynamicResource TextPrimary}" FontSize="15" FontWeight="Bold"
                                                                    HorizontalAlignment="Center" VerticalAlignment="Center" Margin="1,-1,0,0"/>
                                                     </Border>
@@ -709,44 +644,52 @@
                                     </StackPanel>
                                 </DockPanel>
 
-                                <!-- Inset Recessed Log Box with Inner Shadow Gradient -->
-                                <Border Grid.Row="1" Background="{DynamicResource LogBoxBg}"
-                                        BorderBrush="{DynamicResource InsetBevelBorder}"
-                                        BorderThickness="1" CornerRadius="16">
-                                    <Grid>
-                                        <!-- Inset Inner Shadow Gradient (Top-Left Dark, Bottom-Right Light) -->
-                                        <Border CornerRadius="15" BorderThickness="1.5" IsHitTestVisible="False">
-                                            <Border.BorderBrush>
-                                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                                                    <GradientStop Color="{DynamicResource InsetTopDarkColor}" Offset="0.0"/>
-                                                    <GradientStop Color="{DynamicResource InsetTopMidColor}" Offset="0.25"/>
-                                                    <GradientStop Color="Transparent" Offset="0.5"/>
-                                                    <GradientStop Color="{DynamicResource InsetBotLightColor}" Offset="1.0"/>
-                                                </LinearGradientBrush>
-                                            </Border.BorderBrush>
-                                        </Border>
+                                <!-- Inset Recessed Log Box (Borderless cavity with soft blurred inner shadow) -->
+                                <Grid Grid.Row="1" local:ClipHelper.CornerRadius="16">
+                                    <Border Background="{DynamicResource RecessedSurfaceBg}" CornerRadius="16"/>
+                                    <!-- Top-Left Dark Inner Shadow -->
+                                    <Border Margin="-6,-6,0,0"
+                                            BorderThickness="6,6,0,0"
+                                            BorderBrush="#080808"
+                                            CornerRadius="18"
+                                            Opacity="0.22"
+                                            IsHitTestVisible="False">
+                                        <Border.Effect>
+                                            <BlurEffect Radius="8"/>
+                                        </Border.Effect>
+                                    </Border>
+                                    <!-- Bottom-Right Light Inner Highlight -->
+                                    <Border Margin="0,0,-6,-6"
+                                            BorderThickness="0,0,6,6"
+                                            BorderBrush="#FFFFFF"
+                                            CornerRadius="18"
+                                            Opacity="0.62"
+                                            IsHitTestVisible="False">
+                                        <Border.Effect>
+                                            <BlurEffect Radius="8"/>
+                                        </Border.Effect>
+                                    </Border>
 
-                                        <ScrollViewer x:Name="ScrollLogs" VerticalScrollBarVisibility="Auto" Padding="14,10">
-                                            <TextBox x:Name="TxtClientLog"
-                                                     Background="Transparent"
-                                                     Foreground="{DynamicResource LogBoxFg}"
-                                                     BorderThickness="0"
-                                                     FontFamily="Consolas, Segoe UI Mono, monospace"
-                                                     FontSize="11"
-                                                     IsReadOnly="True"
-                                                     TextWrapping="Wrap"
-                                                     VerticalScrollBarVisibility="Disabled"/>
-                                        </ScrollViewer>
-                                    </Grid>
-                                </Border>
+                                    <ScrollViewer x:Name="ScrollLogs" VerticalScrollBarVisibility="Auto" Padding="14,10">
+                                        <TextBox x:Name="TxtClientLog"
+                                                 Background="Transparent"
+                                                 Foreground="{DynamicResource LogBoxFg}"
+                                                 BorderThickness="0"
+                                                 FontFamily="Consolas, Segoe UI Mono, monospace"
+                                                 FontSize="11"
+                                                 IsReadOnly="True"
+                                                 TextWrapping="Wrap"
+                                                 VerticalScrollBarVisibility="Disabled"/>
+                                    </ScrollViewer>
+                                </Grid>
                             </Grid>
                         </Grid>
                     </ContentControl>
                 </Grid>
             </Grid>
 
-            <!-- Footer: Minimal clean line -->
-            <Border Grid.Row="3" Background="{DynamicResource FooterBg}" BorderBrush="{DynamicResource FooterBorder}" BorderThickness="0,1,0,0" Padding="24,10">
+            <!-- Footer: Borderless minimal clean footer -->
+            <Border Grid.Row="3" Background="{DynamicResource FooterBg}" BorderThickness="0" Padding="24,10">
                 <DockPanel>
                     <TextBlock x:Name="TxtFooterStatus" Text="VibeDesk P2P, UDP direct"
                                Foreground="{DynamicResource TextSecondary}" FontSize="11" VerticalAlignment="Center"/>
