@@ -23,6 +23,54 @@ using VibeDesk.Update;
 
 namespace VibeDesk
 {
+    public static class ClipHelper
+    {
+        public static readonly DependencyProperty CornerRadiusProperty =
+            DependencyProperty.RegisterAttached(
+                "CornerRadius",
+                typeof(double),
+                typeof(ClipHelper),
+                new PropertyMetadata(0.0, OnCornerRadiusChanged));
+
+        public static double GetCornerRadius(DependencyObject obj) => (double)obj.GetValue(CornerRadiusProperty);
+        public static void SetCornerRadius(DependencyObject obj, double value) => obj.SetValue(CornerRadiusProperty, value);
+
+        private static void OnCornerRadiusChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+        {
+            if (d is FrameworkElement element)
+            {
+                element.SizeChanged -= Element_SizeChanged;
+                if ((double)e.NewValue > 0)
+                {
+                    element.SizeChanged += Element_SizeChanged;
+                    UpdateClip(element, (double)e.NewValue);
+                }
+                else
+                {
+                    element.Clip = null;
+                }
+            }
+        }
+
+        private static void Element_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            if (sender is FrameworkElement element)
+            {
+                UpdateClip(element, GetCornerRadius(element));
+            }
+        }
+
+        private static void UpdateClip(FrameworkElement element, double radius)
+        {
+            if (element.ActualWidth > 0 && element.ActualHeight > 0)
+            {
+                var geometry = new RectangleGeometry(new Rect(0, 0, element.ActualWidth, element.ActualHeight), radius, radius);
+                geometry.Freeze();
+                element.Clip = geometry;
+            }
+        }
+    }
+
     // ─── Recent connections model ───────────────────────────────────────────────
     public class RecentConnection : INotifyPropertyChanged
     {
@@ -165,11 +213,6 @@ namespace VibeDesk
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "VibeDesk", "recent.json");
 
-        private string _currentTheme = "noir";
-        private static string ThemeFilePath => Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "VibeDesk", "theme.txt");
-
         public MainWindow()
         {
             InitializeComponent();
@@ -177,9 +220,6 @@ namespace VibeDesk
             TxtAppVersion.Text = AppVersion.FullTitle;
             TxtFooterVersion.Text = $"VibeDesk {AppVersion.FullTitle}";
             UpdateManager.CleanupLeftoverBackup();
-
-            LoadThemePreference();
-            ApplyTheme(_currentTheme);
 
             LoadRecentConnections();
 
@@ -1125,296 +1165,6 @@ namespace VibeDesk
                 client.OnPunchAckReceived -= onPunch;
                 client.OnPunchReceived -= onPunch;
             }
-        }
-
-        private void BtnThemeToggle_Click(object sender, RoutedEventArgs e)
-        {
-            _currentTheme = (_currentTheme == "noir") ? "classic" : "noir";
-            SaveThemePreference(_currentTheme);
-            ApplyTheme(_currentTheme);
-            AppendLog($"🎨 Тема оформления переключена на: {(_currentTheme == "noir" ? "Серебро (Неоморфизм #BFC3C7 / #080808)" : "Классическая (Золото + Винный)")}");
-        }
-
-        private void LoadThemePreference()
-        {
-            try
-            {
-                if (File.Exists(ThemeFilePath))
-                {
-                    string saved = File.ReadAllText(ThemeFilePath).Trim().ToLowerInvariant();
-                    if (saved == "noir" || saved == "classic")
-                    {
-                        _currentTheme = saved;
-                    }
-                }
-            }
-            catch { }
-        }
-
-        private void SaveThemePreference(string theme)
-        {
-            try
-            {
-                string dir = Path.GetDirectoryName(ThemeFilePath)!;
-                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                File.WriteAllText(ThemeFilePath, theme);
-            }
-            catch { }
-        }
-
-        private void ApplyTheme(string theme)
-        {
-            bool isNoir = theme == "noir";
-            BtnThemeToggle.Content = isNoir ? "🎨 Серебро" : "🎨 Классика";
-            BtnThemeToggle.ToolTip = isNoir
-                ? "Текущая тема: Серебро (Неоморфизм #BFC3C7 / #080808). Нажмите для переключения на классику."
-                : "Текущая тема: Классическая (Золото + Винный). Нажмите для переключения на Серебро.";
-
-            if (ImgBackground != null)
-            {
-                ImgBackground.Visibility = isNoir ? Visibility.Collapsed : Visibility.Visible;
-                ImgBackground.Opacity = isNoir ? 0.0 : 0.55;
-            }
-
-            if (RectTint != null)
-            {
-                RectTint.Visibility = isNoir ? Visibility.Collapsed : Visibility.Visible;
-            }
-
-            if (isNoir)
-            {
-                // =========================================================================
-                // Монохромный тактильный неоморфизм (Silver & Obsidian Neumorphism / Soft UI)
-                // Базовый холст и блоки: #BFC3C7. Текст и тени: #080808. Блики: полупрозрачный белый.
-                // =========================================================================
-                SetThemeBrush("WindowBg", ColorFromHex("#BFC3C7"));
-                SetThemeBrush("WindowTint", Colors.Transparent);
-                SetThemeBrush("HeaderBg", ColorFromHex("#BFC3C7"));
-                SetThemeBrush("HeaderBorder", Color.FromArgb(115, 255, 255, 255));
-                SetThemeBrush("FooterBg", ColorFromHex("#BFC3C7"));
-                SetThemeBrush("FooterBorder", Color.FromArgb(115, 255, 255, 255));
-
-                // Выпуклые контейнеры (GlassPanel): фон #BFC3C7, микро-фаска 1px rgba(255,255,255,0.45)
-                SetThemeBrush("GlassPanelBg", ColorFromHex("#BFC3C7"));
-                SetThemeBrush("GlassPanelBorder", Color.FromArgb(115, 255, 255, 255));
-
-                // Физика двойных теней (источник света строго в верхнем левом углу)
-                SetThemeColor("ShadowLightColor", Color.FromArgb(140, 255, 255, 255)); // -7px -7px 16px rgba(255,255,255,0.55)
-                SetThemeColor("ShadowDarkColor", Color.FromArgb(61, 8, 8, 8));         // 7px 7px 16px rgba(8,8,8,0.24)
-                SetThemeColor("BtnShadowLightColor", Color.FromArgb(153, 255, 255, 255)); // -4px -4px 10px rgba(255,255,255,0.60)
-                SetThemeColor("BtnShadowDarkColor", Color.FromArgb(66, 8, 8, 8));         // 4px 4px 10px rgba(8,8,8,0.26)
-                SetThemeColor("PrimaryLightColor", Color.FromArgb(128, 255, 255, 255));   // -4px -4px 10px rgba(255,255,255,0.50)
-                SetThemeColor("PrimaryDarkColor", Color.FromArgb(89, 8, 8, 8));           // 5px 5px 12px rgba(8,8,8,0.35)
-
-                // Вдавленные ниши (ModernTextBox, LogBox): внутренняя тень и фаска
-                SetThemeBrush("RecessedBg", ColorFromHex("#B8BCBF"));
-                SetThemeBrush("InsetBevelBorder", Color.FromArgb(77, 255, 255, 255)); // 1px solid rgba(255,255,255,0.30)
-                SetThemeColor("InsetTopDarkColor", Color.FromArgb(71, 8, 8, 8));       // inset 4px 4px 9px rgba(8,8,8,0.28)
-                SetThemeColor("InsetTopMidColor", Color.FromArgb(30, 8, 8, 8));        // inset fade
-                SetThemeColor("InsetBotLightColor", Color.FromArgb(140, 255, 255, 255)); // inset -4px -4px 9px rgba(255,255,255,0.55)
-
-                SetThemeBrush("AccentColor", ColorFromHex("#080808"));
-
-                // Главная кнопка «Подключиться»: жесткая инверсия — глубокий черный #080808, текст цвета серебра #BFC3C7
-                SetThemeBrush("PrimaryBtnBg", CreateDiagGradient(ColorFromHex("#161616"), ColorFromHex("#080808")));
-                SetThemeBrush("PrimaryBtnBorder", Color.FromArgb(46, 255, 255, 255));
-                SetThemeBrush("PrimaryBtnFg", ColorFromHex("#BFC3C7"));
-                SetThemeBrush("PrimaryBtnHoverBg", CreateDiagGradient(ColorFromHex("#242424"), ColorFromHex("#121212")));
-                SetThemeBrush("PrimaryBtnHoverBorder", Color.FromArgb(70, 255, 255, 255));
-                SetThemeBrush("PrimaryBtnPressedBg", CreateDiagGradient(ColorFromHex("#080808"), ColorFromHex("#161616")));
-                SetThemeBrush("PrimaryBtnPressedBorder", Color.FromArgb(30, 255, 255, 255));
-
-                // Выпуклые интерактивные кнопки (Копировать, Очистить, пилюли меню)
-                SetThemeBrush("SecondaryBtnBg", ColorFromHex("#BFC3C7"));
-                SetThemeBrush("SecondaryBtnBorder", Color.FromArgb(128, 255, 255, 255)); // 1px solid rgba(255,255,255,0.50)
-                SetThemeBrush("SecondaryBtnFg", ColorFromHex("#080808"));
-                SetThemeBrush("SecondaryBtnHoverBg", ColorFromHex("#C8CCD1"));
-                SetThemeBrush("SecondaryBtnHoverBorder", Color.FromArgb(179, 255, 255, 255));
-                SetThemeBrush("SecondaryBtnPressedBg", ColorFromHex("#B4B8BC"));
-                SetThemeBrush("SecondaryBtnPressedBorder", Color.FromArgb(77, 255, 255, 255));
-
-                // Вдавленные элементы (поля ввода ID, терминал журнала)
-                SetThemeBrush("ModernTextBoxBg", ColorFromHex("#B8BCBF"));
-                SetThemeBrush("ModernTextBoxBorder", Color.FromArgb(77, 255, 255, 255));
-                SetThemeBrush("ModernTextBoxFg", ColorFromHex("#080808"));
-
-                SetThemeBrush("LogBoxBg", ColorFromHex("#B8BCBF"));
-                SetThemeBrush("LogBoxBorder", Color.FromArgb(77, 255, 255, 255));
-                SetThemeBrush("LogBoxFg", ColorFromHex("#080808"));
-
-                // Типографика: основной глубокий черный #080808, вторичный rgba(8,8,8,0.58)
-                SetThemeBrush("TextPrimary", ColorFromHex("#080808"));
-                SetThemeBrush("TextSecondary", Color.FromArgb(148, 8, 8, 8)); // rgba(8, 8, 8, 0.58)
-                SetThemeBrush("TextMuted", Color.FromArgb(107, 8, 8, 8));     // rgba(8, 8, 8, 0.42)
-
-                // Карточка недавних подключений: выпуклая серебристая карточка с плавным переходом скриншота
-                SetThemeBrush("RecentItemBg", ColorFromHex("#BFC3C7"));
-                SetThemeBrush("RecentItemBorder", Color.FromArgb(115, 255, 255, 255));
-                SetThemeBrush("RecentItemHoverBg", ColorFromHex("#C8CCD1"));
-                SetThemeBrush("RecentItemHoverBorder", Color.FromArgb(179, 255, 255, 255));
-
-                SetThemeColor("RecentFadeStartColor", Color.FromArgb(0, 191, 195, 199));
-                SetThemeColor("RecentFadeMidColor", Color.FromArgb(160, 191, 195, 199));
-                SetThemeColor("RecentFadeEndColor", Color.FromArgb(255, 191, 195, 199));
-
-                SetThemeBrush("ThumbnailBg", ColorFromHex("#BFC3C7"));
-                SetThemeBrush("ThumbnailBorder", Color.FromArgb(60, 255, 255, 255));
-
-                // Круглая выпуклая кнопка со стрелкой
-                SetThemeBrush("ArrowBtnBg", ColorFromHex("#BFC3C7"));
-                SetThemeBrush("ArrowBtnBorder", Color.FromArgb(128, 255, 255, 255));
-                SetThemeBrush("ArrowBtnHoverBg", ColorFromHex("#C8CCD1"));
-                SetThemeBrush("ArrowBtnHoverBorder", Color.FromArgb(179, 255, 255, 255));
-
-                // Бейдж версии
-                SetThemeBrush("BadgeBg", ColorFromHex("#B8BCBF"));
-                SetThemeBrush("BadgeBorder", Color.FromArgb(102, 255, 255, 255));
-            }
-            else
-            {
-                // =========================================================================
-                // Классическая палитра (Винный + Золото на темном фоне)
-                // =========================================================================
-                SetThemeBrush("WindowBg", ColorFromHex("#191716"));
-                SetThemeBrush("WindowTint", ColorFromHex("#50191716"));
-                SetThemeBrush("HeaderBg", ColorFromHex("#C0181312"));
-                SetThemeBrush("HeaderBorder", ColorFromHex("#305C423E"));
-                SetThemeBrush("FooterBg", ColorFromHex("#C0181312"));
-                SetThemeBrush("FooterBorder", ColorFromHex("#305C423E"));
-
-                SetThemeBrush("GlassPanelBg", CreateVGradient(ColorFromHex("#241D1B"), ColorFromHex("#171211")));
-                SetThemeBrush("GlassPanelBorder", CreateVGradient(ColorFromHex("#5C423E"), ColorFromHex("#251B1A")));
-
-                SetThemeColor("ShadowLightColor", Color.FromArgb(16, 255, 255, 255));
-                SetThemeColor("ShadowDarkColor", Color.FromArgb(140, 0, 0, 0));
-                SetThemeColor("BtnShadowLightColor", Color.FromArgb(20, 255, 255, 255));
-                SetThemeColor("BtnShadowDarkColor", Color.FromArgb(120, 0, 0, 0));
-                SetThemeColor("PrimaryLightColor", Color.FromArgb(20, 255, 255, 255));
-                SetThemeColor("PrimaryDarkColor", Color.FromArgb(140, 0, 0, 0));
-
-                SetThemeBrush("RecessedBg", ColorFromHex("#14100F"));
-                SetThemeBrush("InsetBevelBorder", ColorFromHex("#305C423E"));
-                SetThemeColor("InsetTopDarkColor", Color.FromArgb(100, 0, 0, 0));
-                SetThemeColor("InsetTopMidColor", Color.FromArgb(40, 0, 0, 0));
-                SetThemeColor("InsetBotLightColor", Color.FromArgb(25, 194, 168, 120));
-
-                SetThemeBrush("AccentColor", ColorFromHex("#C2A878"));
-
-                SetThemeBrush("PrimaryBtnBg", CreateVGradient3(ColorFromHex("#8C3C50"), ColorFromHex("#773344"), ColorFromHex("#5E2836")));
-                SetThemeBrush("PrimaryBtnBorder", CreateVGradient(ColorFromHex("#A44A62"), ColorFromHex("#481E29")));
-                SetThemeBrush("PrimaryBtnFg", ColorFromHex("#C2A878"));
-                SetThemeBrush("PrimaryBtnHoverBg", CreateVGradient3(ColorFromHex("#9E445B"), ColorFromHex("#873A4D"), ColorFromHex("#6E2E3E")));
-                SetThemeBrush("PrimaryBtnHoverBorder", CreateVGradient(ColorFromHex("#BA5570"), ColorFromHex("#582432")));
-                SetThemeBrush("PrimaryBtnPressedBg", CreateVGradient(ColorFromHex("#4E202C"), ColorFromHex("#6E2E3E")));
-                SetThemeBrush("PrimaryBtnPressedBorder", CreateVGradient(ColorFromHex("#36161F"), ColorFromHex("#8C3C50")));
-
-                SetThemeBrush("SecondaryBtnBg", CreateVGradient3(ColorFromHex("#4A3430"), ColorFromHex("#362523"), ColorFromHex("#251917")));
-                SetThemeBrush("SecondaryBtnBorder", CreateVGradient(ColorFromHex("#6C4E49"), ColorFromHex("#2A1C1A")));
-                SetThemeBrush("SecondaryBtnFg", ColorFromHex("#C2A878"));
-                SetThemeBrush("SecondaryBtnHoverBg", CreateVGradient3(ColorFromHex("#5A403A"), ColorFromHex("#442F2C"), ColorFromHex("#2F201E")));
-                SetThemeBrush("SecondaryBtnHoverBorder", CreateVGradient(ColorFromHex("#8E6660"), ColorFromHex("#3E2926")));
-                SetThemeBrush("SecondaryBtnPressedBg", CreateVGradient(ColorFromHex("#1E1412"), ColorFromHex("#2D1E1B")));
-                SetThemeBrush("SecondaryBtnPressedBorder", CreateVGradient(ColorFromHex("#160E0D"), ColorFromHex("#4A3430")));
-
-                SetThemeBrush("ModernTextBoxBg", ColorFromHex("#120E0D"));
-                SetThemeBrush("ModernTextBoxBorder", CreateVGradient(ColorFromHex("#181211"), ColorFromHex("#4E3834")));
-                SetThemeBrush("ModernTextBoxFg", ColorFromHex("#F0EAE0"));
-
-                SetThemeBrush("LogBoxBg", ColorFromHex("#0E0A09"));
-                SetThemeBrush("LogBoxBorder", CreateVGradient(ColorFromHex("#140E0D"), ColorFromHex("#3C2C28")));
-                SetThemeBrush("LogBoxFg", ColorFromHex("#9C9286"));
-
-                SetThemeBrush("TextPrimary", ColorFromHex("#F0EAE0"));
-                SetThemeBrush("TextSecondary", ColorFromHex("#8A7F74"));
-                SetThemeBrush("TextMuted", ColorFromHex("#6E645A"));
-
-                SetThemeBrush("RecentItemBg", CreateVGradient(ColorFromHex("#2C201D"), ColorFromHex("#1B1412")));
-                SetThemeBrush("RecentItemBorder", CreateVGradient(ColorFromHex("#5C423E"), ColorFromHex("#221816")));
-                SetThemeBrush("RecentItemHoverBg", CreateVGradient(ColorFromHex("#3A2A26"), ColorFromHex("#241A18")));
-                SetThemeBrush("RecentItemHoverBorder", CreateVGradient(ColorFromHex("#8A645E"), ColorFromHex("#3A2825")));
-
-                SetThemeColor("RecentFadeStartColor", Color.FromArgb(0, 32, 27, 25));
-                SetThemeColor("RecentFadeMidColor", Color.FromArgb(160, 32, 27, 25));
-                SetThemeColor("RecentFadeEndColor", Color.FromArgb(255, 32, 27, 25));
-
-                SetThemeBrush("ThumbnailBg", ColorFromHex("#1A1413"));
-                SetThemeBrush("ThumbnailBorder", ColorFromHex("#35C2A878"));
-
-                SetThemeBrush("ArrowBtnBg", CreateVGradient(ColorFromHex("#44222E"), ColorFromHex("#2C151E")));
-                SetThemeBrush("ArrowBtnBorder", CreateVGradient(ColorFromHex("#663345"), ColorFromHex("#220F16")));
-                SetThemeBrush("ArrowBtnHoverBg", CreateVGradient(ColorFromHex("#552B3A"), ColorFromHex("#381B26")));
-                SetThemeBrush("ArrowBtnHoverBorder", CreateVGradient(ColorFromHex("#824258"), ColorFromHex("#301520")));
-
-                SetThemeBrush("BadgeBg", CreateVGradient(ColorFromHex("#3E2B27"), ColorFromHex("#261A18")));
-                SetThemeBrush("BadgeBorder", CreateVGradient(ColorFromHex("#5C403A"), ColorFromHex("#261A18")));
-            }
-        }
-
-        private void SetThemeBrush(string key, Brush brush)
-        {
-            Resources[key] = brush;
-        }
-
-        private void SetThemeColor(string key, Color color)
-        {
-            Resources[key] = color;
-        }
-
-        private static LinearGradientBrush CreateDiagGradient(Color topLeft, Color botRight)
-        {
-            var brush = new LinearGradientBrush(
-                new GradientStopCollection
-                {
-                    new GradientStop(topLeft, 0.0),
-                    new GradientStop(botRight, 1.0)
-                },
-                new Point(0, 0), new Point(1, 1));
-            brush.Freeze();
-            return brush;
-        }
-
-        private static LinearGradientBrush CreateVGradient(Color top, Color bottom)
-        {
-            var brush = new LinearGradientBrush(
-                new GradientStopCollection
-                {
-                    new GradientStop(top, 0.0),
-                    new GradientStop(bottom, 1.0)
-                },
-                new Point(0, 0), new Point(0, 1));
-            brush.Freeze();
-            return brush;
-        }
-
-        private static LinearGradientBrush CreateVGradient3(Color top, Color mid, Color bottom)
-        {
-            var brush = new LinearGradientBrush(
-                new GradientStopCollection
-                {
-                    new GradientStop(top, 0.0),
-                    new GradientStop(mid, 0.5),
-                    new GradientStop(bottom, 1.0)
-                },
-                new Point(0, 0), new Point(0, 1));
-            brush.Freeze();
-            return brush;
-        }
-
-        private void SetThemeBrush(string key, Color color)
-        {
-            if (Resources.Contains(key) && Resources[key] is SolidColorBrush scb && !scb.IsFrozen)
-            {
-                scb.Color = color;
-            }
-            else
-            {
-                Resources[key] = new SolidColorBrush(color);
-            }
-        }
-
-        private static Color ColorFromHex(string hex)
-        {
-            return (Color)ColorConverter.ConvertFromString(hex);
         }
 
         private void BtnFirewall_Click(object sender, RoutedEventArgs e)
