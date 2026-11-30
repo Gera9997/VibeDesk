@@ -10,6 +10,7 @@
         Width="560"
         WindowStartupLocation="CenterOwner"
         ShowInTaskbar="False"
+        Icon="/Assets/icon.ico"
         FontFamily="Segoe UI"
         Foreground="#080808">
 
@@ -99,6 +100,7 @@
         <Border Background="{StaticResource CardBg}" CornerRadius="22">
             <Grid Margin="24,20,24,22">
                 <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
@@ -209,9 +211,17 @@
                     </Grid>
                 </StackPanel>
 
-                <StackPanel Grid.Row="5" Orientation="Horizontal" HorizontalAlignment="Right">
-                    <Button Content="Закрыть" Style="{StaticResource NeumorphBtn}" FontWeight="Bold" Padding="22,8" Click="BtnClose_Click"/>
+                <!-- System & App Behavior -->
+                <StackPanel Grid.Row="5" Margin="0,0,0,16">
+                    <TextBlock Text="Приложение и система" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                    <CheckBox x:Name="ChkAutoStart" Content="Запускать VibeDesk при входе в Windows (в трее)" Foreground="#080808" FontSize="12" Margin="0,0,0,6" Click="ChkAutoStart_Click"/>
+                    <CheckBox x:Name="ChkMinimizeToTray" Content="Сворачивать в трей при нажатии на крестик (✕)" Foreground="#080808" FontSize="12" Click="ChkMinimizeToTray_Click"/>
                 </StackPanel>
+
+                <DockPanel Grid.Row="6">
+                    <Button DockPanel.Dock="Left" Content="Папка данных" Style="{StaticResource NeumorphBtn}" Click="BtnOpenDataFolder_Click" ToolTip="Открыть папку с настройками, историей и логами"/>
+                    <Button DockPanel.Dock="Right" HorizontalAlignment="Right" Content="Закрыть" Style="{StaticResource NeumorphBtn}" FontWeight="Bold" Padding="22,8" Click="BtnClose_Click"/>
+                </DockPanel>
             </Grid>
         </Border>
     </Grid>

@@ -10,6 +10,7 @@
         WindowStartupLocation="CenterScreen"
         Topmost="True"
         ShowInTaskbar="True"
+        Icon="/Assets/icon.ico"
         MinWidth="430"
         MaxWidth="520"
         FontFamily="Segoe UI"

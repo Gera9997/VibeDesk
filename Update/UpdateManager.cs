@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Security;
 using System.Security.Cryptography;
@@ -9,7 +10,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Windows;
+using VibeDesk.Infrastructure;
 using VibeDesk.Security;
 
 namespace VibeDesk.Update
@@ -19,9 +20,11 @@ namespace VibeDesk.Update
         public bool HasUpdate { get; set; }
         public string LatestVersion { get; set; } = "";
         public string DownloadUrl { get; set; } = "";
+        public string InstallerUrl { get; set; } = "";
         public string ChecksumsUrl { get; set; } = "";
         public string ChecksumsSigUrl { get; set; } = "";
         public long FileSizeBytes { get; set; }
+        public long InstallerSizeBytes { get; set; }
         public string ReleaseNotes { get; set; } = "";
         public string ErrorMessage { get; set; } = "";
     }
@@ -78,19 +81,23 @@ namespace VibeDesk.Update
 
         private readonly string _owner;
         private readonly string _repo;
-        private static readonly HttpClient _apiClient = new()
-        {
-            Timeout = TimeSpan.FromSeconds(20)
-        };
-        private static readonly HttpClient _downloadClient = new()
-        {
-            Timeout = TimeSpan.FromMinutes(15) // Generous 15 minutes for 160MB download
-        };
 
-        static UpdateManager()
+        private static readonly HttpClient _apiClient = CreateHttpClient(TimeSpan.FromSeconds(15), allowAutoRedirect: true);
+        private static readonly HttpClient _noRedirectClient = CreateHttpClient(TimeSpan.FromSeconds(10), allowAutoRedirect: false);
+        private static readonly HttpClient _downloadClient = CreateHttpClient(TimeSpan.FromMinutes(15), allowAutoRedirect: true);
+
+        private static HttpClient CreateHttpClient(TimeSpan timeout, bool allowAutoRedirect)
         {
-            _apiClient.DefaultRequestHeaders.Add("User-Agent", "VibeDesk-AutoUpdater");
-            _downloadClient.DefaultRequestHeaders.Add("User-Agent", "VibeDesk-AutoUpdater");
+            var handler = new SocketsHttpHandler
+            {
+                AutomaticDecompression = DecompressionMethods.All,
+                AllowAutoRedirect = allowAutoRedirect,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(2)
+            };
+            var client = new HttpClient(handler) { Timeout = timeout };
+            client.DefaultRequestHeaders.Add("User-Agent", "VibeDesk-AutoUpdater");
+            client.DefaultRequestHeaders.Add("Accept", "application/vnd.github+json");
+            return client;
         }
 
         public UpdateManager(string owner = DefaultOwner, string repo = DefaultRepo)
@@ -114,100 +121,201 @@ namespace VibeDesk.Update
                 }
             }
             catch { }
+
+            try
+            {
+                if (Directory.Exists(AppPaths.UpdatesDirectory))
+                {
+                    foreach (var file in Directory.GetFiles(AppPaths.UpdatesDirectory, "*.exe"))
+                    {
+                        try { File.Delete(file); } catch { }
+                    }
+                }
+            }
+            catch { }
         }
 
         public async Task<UpdateInfo> CheckForUpdateAsync(CancellationToken cancellationToken = default)
         {
-            string url = $"https://api.github.com/repos/{_owner}/{_repo}/releases/latest";
-            Exception? lastEx = null;
-
-            for (int attempt = 1; attempt <= 3; attempt++)
+            string apiUrl = $"https://api.github.com/repos/{_owner}/{_repo}/releases/latest";
+            string[] apiCandidates = new[]
             {
-                try
-                {
-                    using var response = await _apiClient.GetAsync(url, cancellationToken);
+                apiUrl,
+                $"https://gh-proxy.com/{apiUrl}",
+                $"https://ghproxy.net/{apiUrl}"
+            };
 
-                    if (!response.IsSuccessStatusCode)
+            Exception? lastEx = null;
+            string? lastErrorMsg = null;
+
+            foreach (string url in apiCandidates)
+            {
+                for (int attempt = 1; attempt <= 2; attempt++)
+                {
+                    try
                     {
-                        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+                        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                        request.Version = HttpVersion.Version11;
+                        using var response = await _apiClient.SendAsync(request, cancellationToken);
+
+                        if (!response.IsSuccessStatusCode)
                         {
-                            return new UpdateInfo
+                            if (response.StatusCode == HttpStatusCode.NotFound)
                             {
-                                HasUpdate = false,
-                                ErrorMessage = "Релизы на GitHub пока не найдены."
-                            };
+                                lastErrorMsg = "Релизы на GitHub пока не найдены.";
+                                break;
+                            }
+                            lastErrorMsg = $"GitHub API ответил с ошибкой: {(int)response.StatusCode} {response.ReasonPhrase}";
+                            continue;
                         }
 
-                        return new UpdateInfo
+                        string json = await response.Content.ReadAsStringAsync(cancellationToken);
+                        if (string.IsNullOrWhiteSpace(json) || json.IndexOf('\0') >= 0)
                         {
-                            HasUpdate = false,
-                            ErrorMessage = $"GitHub API ответил с ошибкой: {(int)response.StatusCode} {response.ReasonPhrase}"
-                        };
+                            throw new InvalidDataException("Получен повреждённый ответ от сервера обновлений (содержит нулевые байты).");
+                        }
+
+                        return ParseReleaseJson(json);
                     }
-
-                    string json = await response.Content.ReadAsStringAsync(cancellationToken);
-                    using var doc = JsonDocument.Parse(json);
-                    var root = doc.RootElement;
-
-                    string tagName = root.TryGetProperty("tag_name", out var tagProp) ? tagProp.GetString() ?? "" : "";
-                    string body = root.TryGetProperty("body", out var bodyProp) ? bodyProp.GetString() ?? "" : "";
-
-                    string downloadUrl = "";
-                    string checksumsUrl = "";
-                    string checksumsSigUrl = "";
-                    long sizeBytes = 0;
-
-                    if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
+                    catch (Exception ex)
                     {
-                        foreach (var asset in assets.EnumerateArray())
+                        lastEx = ex;
+                        if (attempt < 2)
                         {
-                            string name = asset.TryGetProperty("name", out var nameProp) ? nameProp.GetString() ?? "" : "";
-                            string assetUrl = asset.TryGetProperty("browser_download_url", out var urlProp) ? urlProp.GetString() ?? "" : "";
-
-                            if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(downloadUrl))
-                            {
-                                downloadUrl = assetUrl;
-                                sizeBytes = asset.TryGetProperty("size", out var sizeProp) ? sizeProp.GetInt64() : 0;
-                            }
-                            else if (name.Equals("checksums.sha256", StringComparison.OrdinalIgnoreCase))
-                            {
-                                checksumsUrl = assetUrl;
-                            }
-                            else if (name.Equals("checksums.sha256.sig", StringComparison.OrdinalIgnoreCase))
-                            {
-                                checksumsSigUrl = assetUrl;
-                            }
+                            await Task.Delay(500, cancellationToken);
                         }
                     }
-
-                    bool hasUpdate = AppVersion.IsNewer(tagName);
-
-                    return new UpdateInfo
-                    {
-                        HasUpdate = hasUpdate,
-                        LatestVersion = tagName,
-                        DownloadUrl = downloadUrl,
-                        ChecksumsUrl = checksumsUrl,
-                        ChecksumsSigUrl = checksumsSigUrl,
-                        FileSizeBytes = sizeBytes,
-                        ReleaseNotes = body
-                    };
                 }
-                catch (Exception ex)
-                {
-                    lastEx = ex;
-                    if (attempt < 3)
-                    {
-                        await Task.Delay(1000, cancellationToken);
-                    }
-                }
+            }
+
+            // Fallback: inspect redirect of https://github.com/<owner>/<repo>/releases/latest
+            try
+            {
+                var redirectInfo = await CheckLatestViaWebRedirectAsync(cancellationToken);
+                if (redirectInfo != null) return redirectInfo;
+            }
+            catch (Exception ex)
+            {
+                lastEx ??= ex;
             }
 
             return new UpdateInfo
             {
                 HasUpdate = false,
-                ErrorMessage = $"Ошибка проверки обновлений: {lastEx?.Message}"
+                ErrorMessage = lastErrorMsg ?? $"Ошибка проверки обновлений: {lastEx?.Message}"
             };
+        }
+
+        private UpdateInfo ParseReleaseJson(string json)
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+
+            string tagName = root.TryGetProperty("tag_name", out var tagProp) ? tagProp.GetString() ?? "" : "";
+            string body = root.TryGetProperty("body", out var bodyProp) ? bodyProp.GetString() ?? "" : "";
+
+            string downloadUrl = "";
+            string installerUrl = "";
+            string checksumsUrl = "";
+            string checksumsSigUrl = "";
+            long sizeBytes = 0;
+            long installerSizeBytes = 0;
+
+            if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var asset in assets.EnumerateArray())
+                {
+                    string name = asset.TryGetProperty("name", out var nameProp) ? nameProp.GetString() ?? "" : "";
+                    string assetUrl = asset.TryGetProperty("browser_download_url", out var urlProp) ? urlProp.GetString() ?? "" : "";
+                    long assetSize = asset.TryGetProperty("size", out var sizeProp) ? sizeProp.GetInt64() : 0;
+
+                    if (name.StartsWith("VibeDeskSetup", StringComparison.OrdinalIgnoreCase) &&
+                        name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    {
+                        installerUrl = assetUrl;
+                        installerSizeBytes = assetSize;
+                    }
+                    else if (name.Equals("VibeDesk.exe", StringComparison.OrdinalIgnoreCase))
+                    {
+                        downloadUrl = assetUrl;
+                        sizeBytes = assetSize;
+                    }
+                    else if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
+                             !name.StartsWith("VibeWatchdog", StringComparison.OrdinalIgnoreCase) &&
+                             string.IsNullOrEmpty(downloadUrl))
+                    {
+                        downloadUrl = assetUrl;
+                        sizeBytes = assetSize;
+                    }
+                    else if (name.Equals("checksums.sha256", StringComparison.OrdinalIgnoreCase))
+                    {
+                        checksumsUrl = assetUrl;
+                    }
+                    else if (name.Equals("checksums.sha256.sig", StringComparison.OrdinalIgnoreCase))
+                    {
+                        checksumsSigUrl = assetUrl;
+                    }
+                }
+            }
+
+            if (string.IsNullOrEmpty(downloadUrl) && !string.IsNullOrEmpty(installerUrl))
+            {
+                downloadUrl = installerUrl;
+                sizeBytes = installerSizeBytes;
+            }
+
+            return new UpdateInfo
+            {
+                HasUpdate = AppVersion.IsNewer(tagName),
+                LatestVersion = tagName,
+                DownloadUrl = downloadUrl,
+                InstallerUrl = installerUrl,
+                ChecksumsUrl = checksumsUrl,
+                ChecksumsSigUrl = checksumsSigUrl,
+                FileSizeBytes = sizeBytes,
+                InstallerSizeBytes = installerSizeBytes,
+                ReleaseNotes = body
+            };
+        }
+
+        private async Task<UpdateInfo?> CheckLatestViaWebRedirectAsync(CancellationToken cancellationToken)
+        {
+            string latestWebUrl = $"https://github.com/{_owner}/{_repo}/releases/latest";
+            string[] candidates = new[] { latestWebUrl, $"https://gh-proxy.com/{latestWebUrl}" };
+
+            foreach (string url in candidates)
+            {
+                try
+                {
+                    using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                    req.Version = HttpVersion.Version11;
+                    using var resp = await _noRedirectClient.SendAsync(req, cancellationToken);
+                    if ((int)resp.StatusCode is >= 300 and < 400 && resp.Headers.Location != null)
+                    {
+                        string loc = resp.Headers.Location.ToString();
+                        int tagIdx = loc.LastIndexOf("/tag/", StringComparison.OrdinalIgnoreCase);
+                        if (tagIdx >= 0)
+                        {
+                            string tagName = loc[(tagIdx + 5)..].Trim('/');
+                            if (!string.IsNullOrWhiteSpace(tagName))
+                            {
+                                string baseRelease = $"https://github.com/{_owner}/{_repo}/releases/download/{tagName}";
+                                return new UpdateInfo
+                                {
+                                    HasUpdate = AppVersion.IsNewer(tagName),
+                                    LatestVersion = tagName,
+                                    DownloadUrl = $"{baseRelease}/VibeDesk.exe",
+                                    InstallerUrl = $"{baseRelease}/VibeDeskSetup.exe",
+                                    ChecksumsUrl = $"{baseRelease}/checksums.sha256"
+                                };
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            return null;
         }
 
         /// <summary>
@@ -220,9 +328,14 @@ namespace VibeDesk.Update
             IProgress<(long received, long total, int percent)>? progress = null,
             CancellationToken cancellationToken = default,
             string? checksumsUrl = null,
-            string? checksumsSigUrl = null)
+            string? checksumsSigUrl = null,
+            string? installerUrl = null,
+            Action? onBeforeExit = null)
         {
-            if (string.IsNullOrWhiteSpace(downloadUrl))
+            bool useInstaller = AppPaths.IsInstalledApp && !string.IsNullOrWhiteSpace(installerUrl);
+            string effectiveUrl = useInstaller ? installerUrl! : downloadUrl;
+
+            if (string.IsNullOrWhiteSpace(effectiveUrl))
                 throw new ArgumentException("Ссылка на скачивание пуста.", nameof(downloadUrl));
 
             string? currentExe = Process.GetCurrentProcess().MainModule?.FileName ?? Environment.ProcessPath;
@@ -230,18 +343,21 @@ namespace VibeDesk.Update
                 throw new InvalidOperationException("Не удалось определить путь к запущенному исполняемому файлу.");
 
             string currentDir = Path.GetDirectoryName(currentExe)!;
-            string updateFilePath = Path.Combine(currentDir, "VibeDesk_update.exe");
+            string updateFilePath = useInstaller
+                ? Path.Combine(AppPaths.UpdatesDirectory, "VibeDeskSetup_update.exe")
+                : Path.Combine(currentDir, "VibeDesk_update.exe");
+
+            Directory.CreateDirectory(Path.GetDirectoryName(updateFilePath)!);
 
             // Clean up any stale partial downloads or updater scripts
             try { if (File.Exists(updateFilePath)) File.Delete(updateFilePath); } catch { }
             try { string staleUpdater = Path.Combine(currentDir, "VibeDesk_updater.cmd"); if (File.Exists(staleUpdater)) File.Delete(staleUpdater); } catch { }
 
-            // Candidate URLs: Direct GitHub, and fast mirror proxies (bypasses ISP blocks on objects.githubusercontent.com)
             var candidateUrls = new List<string>
             {
-                downloadUrl,
-                $"https://gh-proxy.com/{downloadUrl}",
-                $"https://ghproxy.net/{downloadUrl}"
+                effectiveUrl,
+                $"https://gh-proxy.com/{effectiveUrl}",
+                $"https://ghproxy.net/{effectiveUrl}"
             };
 
             Exception? lastError = null;
@@ -291,10 +407,16 @@ namespace VibeDesk.Update
                     }
 
                     // Verify SHA-256 checksum & optional Ed25519 signature if provided in release
-                    await VerifyDownloadedUpdateAsync(updateFilePath, downloadUrl, checksumsUrl, checksumsSigUrl, cancellationToken);
+                    await VerifyDownloadedUpdateAsync(updateFilePath, effectiveUrl, checksumsUrl, checksumsSigUrl, cancellationToken);
 
-                    // File downloaded and verified completely. Now apply update and restart!
-                    ApplyUpdateAndRestart(updateFilePath, currentExe);
+                    if (useInstaller)
+                    {
+                        RunSilentInstallerAndExit(updateFilePath, onBeforeExit);
+                    }
+                    else
+                    {
+                        ApplyUpdateAndRestart(updateFilePath, currentExe, onBeforeExit);
+                    }
                     return true;
                 }
                 catch (Exception ex)
@@ -305,6 +427,20 @@ namespace VibeDesk.Update
             }
 
             throw new IOException($"Не удалось загрузить файл обновления (проверены прямой сервер и зеркала): {lastError?.Message}", lastError);
+        }
+
+        private static void RunSilentInstallerAndExit(string installerPath, Action? onBeforeExit)
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = installerPath,
+                Arguments = "/SILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS",
+                UseShellExecute = true,
+                WorkingDirectory = Path.GetDirectoryName(installerPath)
+            });
+
+            try { onBeforeExit?.Invoke(); } catch { }
+            Environment.Exit(0);
         }
 
         private static async Task VerifyDownloadedUpdateAsync(
@@ -353,7 +489,9 @@ namespace VibeDesk.Update
             {
                 try
                 {
-                    using var resp = await _apiClient.GetAsync(candidate, cancellationToken);
+                    using var req = new HttpRequestMessage(HttpMethod.Get, candidate);
+                    req.Version = HttpVersion.Version11;
+                    using var resp = await _apiClient.SendAsync(req, cancellationToken);
                     if (resp.IsSuccessStatusCode)
                         return await resp.Content.ReadAsByteArrayAsync(cancellationToken);
                 }
@@ -362,7 +500,7 @@ namespace VibeDesk.Update
             throw new IOException($"Не удалось скачать файл проверки целостности: {url}");
         }
 
-        private static void ApplyUpdateAndRestart(string newFilePath, string currentExe)
+        private static void ApplyUpdateAndRestart(string newFilePath, string currentExe, Action? onBeforeExit)
         {
             string backupPath = currentExe + ".bak";
 
@@ -385,6 +523,8 @@ namespace VibeDesk.Update
                     WorkingDirectory = Path.GetDirectoryName(currentExe)
                 });
 
+                try { onBeforeExit?.Invoke(); } catch { }
+
                 // 5. Exit immediately so the new instance runs clean
                 Environment.Exit(0);
             }
@@ -402,6 +542,7 @@ namespace VibeDesk.Update
                         CreateNoWindow = true,
                         UseShellExecute = false
                     });
+                    try { onBeforeExit?.Invoke(); } catch { }
                     Environment.Exit(0);
                 }
                 catch

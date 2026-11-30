@@ -562,7 +562,7 @@ namespace VibeDesk.UI
             {
                 if (_perfLogFilePath == null)
                 {
-                    string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VibeDesk", "logs");
+                    string dir = VibeDesk.Infrastructure.AppPaths.LogsDirectory;
                     System.IO.Directory.CreateDirectory(dir);
                     _perfLogFilePath = System.IO.Path.Combine(dir, "videostream_perf.log");
                 }
@@ -671,7 +671,7 @@ namespace VibeDesk.UI
             {
                 if (_perfLogFilePath == null)
                 {
-                    string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VibeDesk", "logs");
+                    string dir = VibeDesk.Infrastructure.AppPaths.LogsDirectory;
                     System.IO.Directory.CreateDirectory(dir);
                     _perfLogFilePath = System.IO.Path.Combine(dir, "videostream_perf.log");
                 }
@@ -725,9 +725,10 @@ namespace VibeDesk.UI
             if (string.IsNullOrWhiteSpace(_remoteDeviceId) || targetBitmap == null) return;
             try
             {
-                string thumbDir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VibeDesk", "thumbnails");
+                string thumbDir = VibeDesk.Infrastructure.AppPaths.ThumbnailsDirectory;
                 System.IO.Directory.CreateDirectory(thumbDir);
-                string thumbPath = System.IO.Path.Combine(thumbDir, $"{_remoteDeviceId}.jpg");
+                string safeId = _remoteDeviceId.Replace(':', '_').Replace('/', '_').Replace('\\', '_');
+                string thumbPath = System.IO.Path.Combine(thumbDir, $"{safeId}.jpg");
 
                 int targetW = 320;
                 int targetH = 180;

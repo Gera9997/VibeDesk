@@ -443,5 +443,43 @@ namespace VibeDesk.Tests
                 Directory.Delete(tempDir, true);
             }
         }
+
+        [TestMethod]
+        public void TestAppPathsAtomicWriteBackupAndAppSettingsRoundtrip()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "VibeDeskPaths_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string file = Path.Combine(tempDir, "recent.json");
+                VibeDesk.Infrastructure.AppPaths.WriteAllTextAtomic(file, "{\"v\":1}");
+                Assert.AreEqual("{\"v\":1}", VibeDesk.Infrastructure.AppPaths.ReadAllTextWithBackup(file));
+
+                // Second write creates .bak of v1
+                VibeDesk.Infrastructure.AppPaths.WriteAllTextAtomic(file, "{\"v\":2}");
+                Assert.IsTrue(File.Exists(file + ".bak"));
+                Assert.AreEqual("{\"v\":2}", VibeDesk.Infrastructure.AppPaths.ReadAllTextWithBackup(file));
+
+                // Simulate primary corruption/truncation -> backup recovers v1
+                File.WriteAllText(file, "");
+                Assert.AreEqual("{\"v\":1}", VibeDesk.Infrastructure.AppPaths.ReadAllTextWithBackup(file));
+
+                string settingsPath = Path.Combine(tempDir, "settings.json");
+                var settings = new VibeDesk.Infrastructure.AppSettings(settingsPath);
+                settings.Data.MinimizeToTrayOnClose = false;
+                settings.Data.StreamFps = 60;
+                settings.Data.StreamScale = 0.5f;
+                settings.Save();
+
+                var reloaded = new VibeDesk.Infrastructure.AppSettings(settingsPath);
+                Assert.IsFalse(reloaded.Data.MinimizeToTrayOnClose);
+                Assert.AreEqual(60, reloaded.Data.StreamFps);
+                Assert.AreEqual(0.5f, reloaded.Data.StreamScale, 0.001f);
+            }
+            finally
+            {
+                Directory.Delete(tempDir, true);
+            }
+        }
     }
 }

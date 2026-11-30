@@ -1,8 +1,10 @@
 using System;
+using System.Diagnostics;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using VibeDesk.Infrastructure;
 using VibeDesk.Security;
 
 namespace VibeDesk.UI
@@ -18,20 +20,29 @@ namespace VibeDesk.UI
 
         private readonly DeviceIdentity _identity;
         private readonly SecurityStore _store;
+        private readonly AppSettings _appSettings;
         private readonly Action? _onSignalingChanged;
 
-        public SecuritySettingsWindow(DeviceIdentity identity, SecurityStore store, Action? onSignalingChanged = null)
+        public SecuritySettingsWindow(
+            DeviceIdentity identity,
+            SecurityStore store,
+            Action? onSignalingChanged = null,
+            AppSettings? appSettings = null)
         {
             InitializeComponent();
             _identity = identity;
             _store = store;
             _onSignalingChanged = onSignalingChanged;
+            _appSettings = appSettings ?? new AppSettings();
 
             TxtIdentityInfo.Text = $"Vibe ID: {_identity.FormattedVibeId}";
             TxtFingerprint.Text = $"Отпечаток: {_identity.Fingerprint}";
 
             TxtBrokerHost.Text = _store.CustomSignalingHost;
             TxtBrokerPort.Text = _store.CustomSignalingPort.ToString();
+
+            ChkAutoStart.IsChecked = AppSettings.IsAutoStartEnabled();
+            ChkMinimizeToTray.IsChecked = _appSettings.Data.MinimizeToTrayOnClose;
 
             RefreshState();
         }
@@ -102,6 +113,36 @@ namespace VibeDesk.UI
             _store.SetCustomSignaling(TxtBrokerHost.Text.Trim(), port, useTls: true);
             _onSignalingChanged?.Invoke();
             VibeMessageBox.Show(this, "Настройки сервера сигналинга сохранены.", "Безопасность", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+
+        private void ChkAutoStart_Click(object sender, RoutedEventArgs e)
+        {
+            bool enabled = ChkAutoStart.IsChecked == true;
+            if (!AppSettings.SetAutoStartEnabled(enabled))
+            {
+                ChkAutoStart.IsChecked = !enabled;
+                VibeMessageBox.Show(this, "Не удалось обновить настройку автозапуска в реестре Windows.", "Система", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+
+        private void ChkMinimizeToTray_Click(object sender, RoutedEventArgs e)
+        {
+            _appSettings.Data.MinimizeToTrayOnClose = ChkMinimizeToTray.IsChecked == true;
+            _appSettings.Save();
+        }
+
+        private void BtnOpenDataFolder_Click(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                AppPaths.EnsureDirectories();
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = AppPaths.DataDirectory,
+                    UseShellExecute = true
+                });
+            }
+            catch { }
         }
 
         private void BtnClose_Click(object sender, RoutedEventArgs e)

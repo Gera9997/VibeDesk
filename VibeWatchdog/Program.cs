@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -14,6 +15,7 @@ namespace VibeWatchdog;
 internal class Program
 {
     private const string TargetExeName = "VibeDesk.exe";
+    private const string WatchdogMutexName = "Local\\VibeDesk_Watchdog_Mutex";
     private const int RestartDelayMs   = 3_000; // пауза перед перезапуском (мс)
     private const int MaxRestartCount  = 10;     // защита от бесконечного цикла сбоев
     private const int ResetWindowSec   = 60;     // если прожил дольше этого — сбрасываем счётчик
@@ -26,14 +28,15 @@ internal class Program
     private const int SW_HIDE = 0;
 
     [STAThread]
-    static void Main()
+    static void Main(string[] args)
     {
         // Скрываем окно консоли — работаем как невидимый фоновый процесс
         var hWnd = GetConsoleWindow();
         if (hWnd != IntPtr.Zero)
             ShowWindow(hWnd, SW_HIDE);
 
-        string myDir   = Path.GetDirectoryName(Environment.ProcessPath) ?? AppDomain.CurrentDomain.BaseDirectory;
+        using var watchdogMutex = new Mutex(true, WatchdogMutexName, out bool isFirstWatchdog);
+        string myDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppDomain.CurrentDomain.BaseDirectory;
         string targetPath = Path.Combine(myDir, TargetExeName);
 
         if (!File.Exists(targetPath))
@@ -42,26 +45,32 @@ internal class Program
             return;
         }
 
+        if (!isFirstWatchdog)
+        {
+            // Сторож уже запущен: просто запускаем VibeDesk.exe, чтобы он развернул существующее окно, и выходим.
+            LaunchAndWait(targetPath, args);
+            return;
+        }
+
         int restartCount = 0;
+        string[] currentArgs = args;
 
         while (true)
         {
             var startTime = DateTime.UtcNow;
 
-            int exitCode = LaunchAndWait(targetPath);
+            int exitCode = LaunchAndWait(targetPath, currentArgs);
 
-            // Штатное закрытие пользователем — выходим без перезапуска
+            // Штатное закрытие пользователем или обновление — выходим без перезапуска
             if (exitCode == 0)
                 return;
 
-            // Если прожил дольше ResetWindowSec — считаем что всё было хорошо,
-            // обнуляем счётчик аварийных перезапусков
+            // После аварийного перезапуска сохраняем --minimized если оно было передано
             if ((DateTime.UtcNow - startTime).TotalSeconds >= ResetWindowSec)
                 restartCount = 0;
 
             restartCount++;
 
-            // Защита от бесконечной петли быстрых сбоев
             if (restartCount > MaxRestartCount)
             {
                 ShowError($"VibeDesk аварийно завершился {MaxRestartCount} раз подряд.\n\n" +
@@ -70,21 +79,22 @@ internal class Program
                 return;
             }
 
-            // Пауза перед перезапуском
             Thread.Sleep(RestartDelayMs);
         }
     }
 
-    /// <summary>
-    /// Запускает VibeDesk.exe и ждёт его завершения. Возвращает exit code.
-    /// </summary>
-    private static int LaunchAndWait(string path)
+    private static int LaunchAndWait(string path, string[] args)
     {
         try
         {
+            string joinedArgs = args.Length > 0
+                ? string.Join(" ", args.Select(a => a.Contains(' ') ? $"\"{a}\"" : a))
+                : string.Empty;
+
             var psi = new ProcessStartInfo
             {
-                FileName        = path,
+                FileName = path,
+                Arguments = joinedArgs,
                 WorkingDirectory = Path.GetDirectoryName(path) ?? "",
                 UseShellExecute = true
             };
@@ -103,7 +113,6 @@ internal class Program
 
     private static void ShowError(string message)
     {
-        // Показываем консоль для отображения ошибки
         var hWnd = GetConsoleWindow();
         if (hWnd != IntPtr.Zero)
             ShowWindow(hWnd, 1); // SW_SHOW

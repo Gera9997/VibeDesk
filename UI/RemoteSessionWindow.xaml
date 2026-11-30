@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="VibeDesk - Удаленный сеанс" Height="720" Width="1280"
         WindowStartupLocation="CenterScreen"
+        Icon="/Assets/icon.ico"
         Background="#121214"
         Focusable="True"
         KeyDown="Window_KeyDown"

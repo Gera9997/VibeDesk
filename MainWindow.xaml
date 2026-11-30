@@ -517,6 +517,8 @@
                                      Visibility="Collapsed">
                                 <ListBox.ContextMenu>
                                     <ContextMenu>
+                                        <MenuItem Header="Переименовать..." Click="MenuItemRenameRecent_Click"/>
+                                        <Separator/>
                                         <MenuItem Header="Удалить из недавних" Click="MenuItemRemoveRecent_Click"/>
                                         <MenuItem Header="Очистить все недавние" Click="MenuItemClearAllRecent_Click"/>
                                     </ContextMenu>
@@ -573,9 +575,9 @@
                                                                 <DropShadowEffect BlurRadius="5" Color="#16a34a" Opacity="0.55" ShadowDepth="0"/>
                                                             </Ellipse.Effect>
                                                         </Ellipse>
-                                                        <TextBlock Text="{Binding FormattedId}" Foreground="{DynamicResource TextPrimary}"
+                                                        <TextBlock Text="{Binding DisplayName}" Foreground="{DynamicResource TextPrimary}"
                                                                    FontSize="16" FontWeight="ExtraBold" FontFamily="Segoe UI, Consolas"
-                                                                   VerticalAlignment="Center"/>
+                                                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                                     </StackPanel>
 
                                                     <!-- Subtitle: status state and timestamp -->

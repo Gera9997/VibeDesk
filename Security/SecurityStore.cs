@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using Org.BouncyCastle.Crypto.Generators;
 using Org.BouncyCastle.Crypto.Parameters;
+using VibeDesk.Infrastructure;
 
 namespace VibeDesk.Security
 {
@@ -45,9 +46,7 @@ namespace VibeDesk.Security
         private readonly string _filePath;
         private SecurityConfigData _data;
 
-        public static string DefaultStorePath => Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "VibeDesk", "security.dat");
+        public static string DefaultStorePath => AppPaths.SecurityFilePath;
 
         public SecurityStore(string? filePath = null, bool loadImmediately = true)
         {

@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Crypto.Signers;
+using VibeDesk.Infrastructure;
 
 namespace VibeDesk.Security
 {
@@ -57,9 +58,7 @@ namespace VibeDesk.Security
             }
         }
 
-        public static string DefaultIdentityPath => Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "VibeDesk", "identity.dat");
+        public static string DefaultIdentityPath => AppPaths.IdentityFilePath;
 
         public static DeviceIdentity LoadOrCreate(string? filePath = null)
         {

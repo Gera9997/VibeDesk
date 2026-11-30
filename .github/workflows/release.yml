@@ -48,12 +48,25 @@ jobs:
           -p:IncludeNativeLibrariesForSelfExtract=true
           -o ./publish
 
+      - name: Build Windows Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          $ver = "${{ github.ref_name }}".TrimStart('v')
+          if ([string]::IsNullOrWhiteSpace($ver) -or $ver -eq "master") { $ver = "2.0.2" }
+          & $iscc "/DMyAppVersion=$ver" "/DPublishDir=$PWD\publish" "/DOutputDir=$PWD\publish" "installer\VibeDesk.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Generate SHA-256 Checksums
         shell: pwsh
         run: |
-          $exeHash = (Get-FileHash ./publish/VibeDesk.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          $wdHash  = (Get-FileHash ./publish/VibeWatchdog.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$exeHash  VibeDesk.exe`n$wdHash  VibeWatchdog.exe" | Out-File -Encoding ascii ./publish/checksums.sha256
+          $setupHash = (Get-FileHash ./publish/VibeDeskSetup.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $exeHash   = (Get-FileHash ./publish/VibeDesk.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $wdHash    = (Get-FileHash ./publish/VibeWatchdog.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$setupHash  VibeDeskSetup.exe`n$exeHash  VibeDesk.exe`n$wdHash  VibeWatchdog.exe" | Out-File -Encoding ascii ./publish/checksums.sha256
 
       - name: Create GitHub Release and Upload Binaries
         uses: softprops/action-gh-release@v2
@@ -63,6 +76,7 @@ jobs:
           draft: false
           prerelease: false
           files: |
+            ./publish/VibeDeskSetup.exe
             ./publish/VibeDesk.exe
             ./publish/VibeWatchdog.exe
             ./publish/checksums.sha256

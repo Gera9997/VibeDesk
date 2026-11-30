@@ -15,7 +15,9 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using VibeDesk.Input;
 using VibeDesk.Native;
+using VibeDesk.Infrastructure;
 using VibeDesk.Network;
 using VibeDesk.Network.P2P;
 using VibeDesk.Network.Protocol;
@@ -121,6 +123,12 @@ namespace VibeDesk
 
         public string DisplayName => string.IsNullOrWhiteSpace(Alias) ? FormattedId : Alias;
 
+        public void NotifyDisplayChanged()
+        {
+            OnPropertyChanged(nameof(DisplayName));
+            OnPropertyChanged(nameof(StatusSubtitle));
+        }
+
         public string LastConnectedStr
         {
             get
@@ -144,7 +152,9 @@ namespace VibeDesk
                     false => "Не в сети",
                     null => "Проверка..."
                 };
-                return $"{state} • {LastConnectedStr}";
+                return string.IsNullOrWhiteSpace(Alias)
+                    ? $"{state} • {LastConnectedStr}"
+                    : $"{FormattedId} • {state} • {LastConnectedStr}";
             }
         }
 
@@ -154,8 +164,13 @@ namespace VibeDesk
             {
                 try
                 {
-                    string thumbDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VibeDesk", "thumbnails");
-                    string thumbFile = Path.Combine(thumbDir, $"{DeviceId}.jpg");
+                    string thumbDir = AppPaths.ThumbnailsDirectory;
+                    string safeId = DeviceId.Replace(':', '_').Replace('/', '_').Replace('\\', '_');
+                    string thumbFile = Path.Combine(thumbDir, $"{safeId}.jpg");
+                    if (!File.Exists(thumbFile))
+                    {
+                        thumbFile = Path.Combine(thumbDir, $"{DeviceId}.jpg");
+                    }
                     if (File.Exists(thumbFile))
                     {
                         var bmp = new BitmapImage();
@@ -200,12 +215,17 @@ namespace VibeDesk
         private readonly DeviceIdentity _identity;
         private readonly SecurityStore _securityStore;
         private readonly SecurityRateLimiter _rateLimiter;
+        private readonly AppSettings _appSettings;
         private readonly string _myDeviceId;
         private readonly VibeHost _host;
         private readonly P2PSignaling _signaling;
         private readonly UpdateManager _updateManager = new("Gera9997", "VibeDesk");
+        private readonly object _fileLogLock = new();
+        private TrayIconManager? _trayManager;
         private UpdateInfo? _latestUpdateInfo;
         private SessionStatusBanner? _sessionBanner;
+        private bool _isExplicitExit;
+        private bool _hasShownTrayTip;
 
         private IPEndPoint? _myPublicEndPoint;
         private IPEndPoint? _physicalPublicEndPoint;
@@ -217,17 +237,25 @@ namespace VibeDesk
 
         // Recent connections
         private ObservableCollection<RecentConnection> _recentConnections = new();
-        private static string RecentFilePath => Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "VibeDesk", "recent.json");
+        private static string RecentFilePath => AppPaths.RecentFilePath;
 
-        public MainWindow()
+        public MainWindow() : this(startMinimized: false)
+        {
+        }
+
+        public MainWindow(bool startMinimized)
         {
             InitializeComponent();
+            AppPaths.EnsureDirectories();
+            CleanupOldLogFiles();
 
             TxtAppVersion.Text = AppVersion.FullTitle;
             TxtFooterVersion.Text = $"VibeDesk {AppVersion.FullTitle}";
             UpdateManager.CleanupLeftoverBackup();
+
+            _appSettings = new AppSettings();
+            _targetScale = Math.Clamp(_appSettings.Data.StreamScale, 0.25f, 1.0f);
+            _targetFps = Math.Clamp(_appSettings.Data.StreamFps, 15, 120);
 
             _identity = DeviceIdentity.LoadOrCreate();
             _securityStore = new SecurityStore();
@@ -236,6 +264,12 @@ namespace VibeDesk
             TxtMyId.Text = _identity.FormattedVibeId;
 
             LoadRecentConnections();
+
+            _trayManager = new TrayIconManager(
+                _myDeviceId,
+                () => Dispatcher.InvokeAsync(RestoreFromTray),
+                () => Dispatcher.InvokeAsync(CopyMyIdQuietly),
+                () => Dispatcher.InvokeAsync(ExitApplication));
 
             _host = new VibeHost(VibeHost.DefaultPort, _identity, _securityStore, _rateLimiter);
             _signaling = new P2PSignaling(_identity);
@@ -285,7 +319,58 @@ namespace VibeDesk
             };
 
             Loaded += MainWindow_Loaded;
+            Closing += MainWindow_Closing;
             Closed += MainWindow_Closed;
+        }
+
+        public void RestoreFromTray()
+        {
+            Show();
+            if (WindowState == WindowState.Minimized)
+            {
+                WindowState = WindowState.Normal;
+            }
+            Activate();
+            Focus();
+        }
+
+        private void CopyMyIdQuietly()
+        {
+            try
+            {
+                Clipboard.SetText(_myDeviceId);
+                _trayManager?.ShowBalloon("VibeDesk", $"Vibe ID {FormatId(_myDeviceId)} скопирован.");
+            }
+            catch { }
+        }
+
+        private void PrepareForExit()
+        {
+            _isExplicitExit = true;
+            SaveRecentConnections();
+            _appSettings.Save();
+            _trayManager?.Dispose();
+            _trayManager = null;
+        }
+
+        public void ExitApplication()
+        {
+            PrepareForExit();
+            Close();
+        }
+
+        private void MainWindow_Closing(object? sender, CancelEventArgs e)
+        {
+            if (!_isExplicitExit && _appSettings.Data.MinimizeToTrayOnClose)
+            {
+                e.Cancel = true;
+                Hide();
+                if (!_hasShownTrayTip)
+                {
+                    _hasShownTrayTip = true;
+                    _trayManager?.ShowBalloon("VibeDesk работает в фоне", "Нажмите на значок в трее, чтобы открыть окно, или выберите «Выход».");
+                }
+            }
         }
 
         private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
@@ -386,6 +471,10 @@ namespace VibeDesk
         {
             try
             {
+                SaveRecentConnections();
+                _appSettings.Save();
+                _trayManager?.Dispose();
+                _trayManager = null;
                 _sessionBanner?.CloseBanner();
                 VibeDesk.Native.Win32.AllowSleep();
                 Task.Run(() =>
@@ -397,6 +486,7 @@ namespace VibeDesk
             catch { }
             finally
             {
+                try { Application.Current?.Shutdown(0); } catch { }
                 Environment.Exit(0);
             }
         }
@@ -567,6 +657,8 @@ namespace VibeDesk
                 _ => 1.0f
             };
             _host.SetStreamSettings(_targetScale, _targetFps, 70);
+            _appSettings.Data.StreamScale = _targetScale;
+            _appSettings.Save();
             TxtCaptureEngine.Text = $"{_host.ActiveCaptureEngine} ({(int)(_targetScale * 100)}% / {_targetFps} FPS)";
         }
 
@@ -581,6 +673,8 @@ namespace VibeDesk
                 _ => 60
             };
             _host.SetStreamSettings(_targetScale, _targetFps, 70);
+            _appSettings.Data.StreamFps = _targetFps;
+            _appSettings.Save();
             TxtCaptureEngine.Text = $"{_host.ActiveCaptureEngine} ({(int)(_targetScale * 100)}% / {_targetFps} FPS)";
         }
 
@@ -1260,7 +1354,7 @@ namespace VibeDesk
                     _securityStore.CustomSignalingPort,
                     _securityStore.CustomSignalingUseTls);
                 await InitializeSignalingAsync();
-            })
+            }, _appSettings)
             {
                 Owner = this
             };
@@ -1336,6 +1430,27 @@ namespace VibeDesk
             return false;
         }
 
+        private void CleanupOldLogFiles()
+        {
+            try
+            {
+                if (!Directory.Exists(AppPaths.LogsDirectory)) return;
+                DateTime cutoff = DateTime.Now.AddDays(-7);
+                foreach (var file in Directory.GetFiles(AppPaths.LogsDirectory, "vibe_*.log"))
+                {
+                    try
+                    {
+                        if (File.GetLastWriteTime(file) < cutoff)
+                        {
+                            File.Delete(file);
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
         private void AppendLog(string text)
         {
             if (!Dispatcher.CheckAccess())
@@ -1345,8 +1460,19 @@ namespace VibeDesk
             }
 
             string time = DateTime.Now.ToString("HH:mm:ss");
-            TxtClientLog.AppendText($"[{time}] {text}\n");
+            string line = $"[{time}] {text}";
+            TxtClientLog.AppendText(line + "\n");
             ScrollLogs.ScrollToEnd();
+
+            try
+            {
+                string logPath = Path.Combine(AppPaths.LogsDirectory, $"vibe_{DateTime.Now:yyyy-MM-dd}.log");
+                lock (_fileLogLock)
+                {
+                    File.AppendAllText(logPath, line + Environment.NewLine);
+                }
+            }
+            catch { }
         }
 
         private void BtnCopyLogs_Click(object sender, RoutedEventArgs e)
@@ -1380,9 +1506,9 @@ namespace VibeDesk
         {
             try
             {
-                if (File.Exists(RecentFilePath))
+                var json = AppPaths.ReadAllTextWithBackup(RecentFilePath);
+                if (!string.IsNullOrWhiteSpace(json))
                 {
-                    var json = File.ReadAllText(RecentFilePath);
                     var list = JsonSerializer.Deserialize<List<RecentConnection>>(json);
                     if (list != null)
                     {
@@ -1451,10 +1577,9 @@ namespace VibeDesk
         {
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(RecentFilePath)!);
                 var json = JsonSerializer.Serialize(_recentConnections.ToList(),
                     new JsonSerializerOptions { WriteIndented = true });
-                File.WriteAllText(RecentFilePath, json);
+                AppPaths.WriteAllTextAtomic(RecentFilePath, json);
             }
             catch { }
         }
@@ -1492,6 +1617,20 @@ namespace VibeDesk
 
             SaveRecentConnections();
             RefreshRecentVisibility();
+        }
+
+        private void MenuItemRenameRecent_Click(object sender, RoutedEventArgs e)
+        {
+            if (ListRecentConnections.SelectedItem is RecentConnection rc)
+            {
+                var dlg = new RenameRecentWindow(rc.FormattedId, rc.Alias) { Owner = this };
+                if (dlg.ShowDialog() == true)
+                {
+                    rc.Alias = string.IsNullOrWhiteSpace(dlg.ResultAlias) ? null : dlg.ResultAlias;
+                    rc.NotifyDisplayChanged();
+                    SaveRecentConnections();
+                }
+            }
         }
 
         private void MenuItemRemoveRecent_Click(object sender, RoutedEventArgs e)
@@ -1582,13 +1721,16 @@ namespace VibeDesk
 
         private void ShowUpdateBanner(UpdateInfo info)
         {
+            long displaySize = AppPaths.IsInstalledApp && info.InstallerSizeBytes > 0
+                ? info.InstallerSizeBytes
+                : info.FileSizeBytes;
             TxtUpdateNewVersion.Text = info.LatestVersion;
-            TxtUpdateSize.Text = info.FileSizeBytes > 0 ? $"({info.FileSizeBytes / 1048576} МБ)" : "";
-            TxtUpdateStatus.Text = "Нажмите «Обновить сейчас» для загрузки новой версии и быстрого перезапуска.";
+            TxtUpdateSize.Text = displaySize > 0 ? $"({displaySize / 1048576} МБ)" : "";
+            TxtUpdateStatus.Text = "Нажмите «Обновить» для загрузки новой версии и быстрого перезапуска.";
             PbUpdateProgress.Visibility = Visibility.Collapsed;
             BtnApplyUpdate.IsEnabled = true;
             BannerUpdate.Visibility = Visibility.Visible;
-            AppendLog($"🔔 [Обновление] Доступна новая версия: {info.LatestVersion} {(info.FileSizeBytes > 0 ? $"({info.FileSizeBytes / 1048576} МБ)" : "")}");
+            AppendLog($"🔔 [Обновление] Доступна новая версия: {info.LatestVersion} {(displaySize > 0 ? $"({displaySize / 1048576} МБ)" : "")}");
         }
 
         private async void BtnCheckUpdate_Click(object sender, RoutedEventArgs e)
@@ -1662,7 +1804,9 @@ namespace VibeDesk
                     progress,
                     default,
                     _latestUpdateInfo.ChecksumsUrl,
-                    _latestUpdateInfo.ChecksumsSigUrl);
+                    _latestUpdateInfo.ChecksumsSigUrl,
+                    _latestUpdateInfo.InstallerUrl,
+                    PrepareForExit);
             }
             catch (Exception ex)
             {
