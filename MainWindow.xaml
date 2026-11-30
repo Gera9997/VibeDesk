@@ -62,13 +62,67 @@
         <SolidColorBrush x:Key="BadgeBg" Color="#B7BBC0"/>
 
         <!-- Softened Neumorphic Physics Colors for Dual Drop Shadows -->
-        <Color x:Key="ShadowLightColor">#F8FAFC</Color>
+        <Color x:Key="ShadowLightColor">#FFFFFF</Color>
         <Color x:Key="ShadowDarkColor">#080808</Color>
-        <Color x:Key="BtnShadowLightColor">#F8FAFC</Color>
+        <Color x:Key="BtnShadowLightColor">#FFFFFF</Color>
         <Color x:Key="BtnShadowDarkColor">#080808</Color>
         <Color x:Key="RecentFadeStartColor">#00BFC3C7</Color>
         <Color x:Key="RecentFadeMidColor">#A0BFC3C7</Color>
         <Color x:Key="RecentFadeEndColor">#FFBFC3C7</Color>
+
+        <!-- Custom Silver ScrollBar (Thin, rounded, no Windows arrows) -->
+        <Style TargetType="ScrollBar">
+            <Setter Property="Stylus.IsFlicksEnabled" Value="False"/>
+            <Setter Property="Foreground" Value="#9A9FA5"/>
+            <Setter Property="Background" Value="#14080808"/>
+            <Setter Property="Width" Value="8"/>
+            <Setter Property="MinWidth" Value="8"/>
+            <Setter Property="Margin" Value="2,6,6,6"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Grid x:Name="Bg" SnapsToDevicePixels="True">
+                            <Border Background="{TemplateBinding Background}" CornerRadius="4"/>
+                            <Track x:Name="PART_Track" IsDirectionReversed="True">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Command="{x:Static ScrollBar.PageUpCommand}" Opacity="0" Focusable="False"/>
+                                </Track.DecreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb MinHeight="28" Cursor="Hand">
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="Thumb">
+                                                <Border x:Name="ThumbBorder" Background="#989DA3" CornerRadius="4"/>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="ThumbBorder" Property="Background" Value="#7F848A"/>
+                                                    </Trigger>
+                                                    <Trigger Property="IsDragging" Value="True">
+                                                        <Setter TargetName="ThumbBorder" Property="Background" Value="#686D73"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Command="{x:Static ScrollBar.PageDownCommand}" Opacity="0" Focusable="False"/>
+                                </Track.IncreaseRepeatButton>
+                            </Track>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Orientation" Value="Horizontal">
+                                <Setter Property="Width" Value="Auto"/>
+                                <Setter Property="MinWidth" Value="0"/>
+                                <Setter Property="Height" Value="8"/>
+                                <Setter Property="MinHeight" Value="8"/>
+                                <Setter Property="Margin" Value="6,2,6,6"/>
+                                <Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
         <!-- Convex Container / Section Panel: Borderless 3D extrusion from solid silver sheet -->
         <Style x:Key="GlassPanel" TargetType="ContentControl">
@@ -82,16 +136,16 @@
                             <!-- Top-Left Light Highlight Shadow -->
                             <Border CornerRadius="22" Background="#BFC3C7">
                                 <Border.Effect>
-                                    <DropShadowEffect Direction="135" ShadowDepth="6" BlurRadius="16"
+                                    <DropShadowEffect Direction="135" ShadowDepth="5" BlurRadius="12"
                                                       Color="{DynamicResource ShadowLightColor}"
-                                                      Opacity="0.36"
+                                                      Opacity="0.44"
                                                       RenderingBias="Performance"/>
                                 </Border.Effect>
                             </Border>
                             <!-- Bottom-Right Dark Shadow -->
                             <Border CornerRadius="22" Background="#BFC3C7">
                                 <Border.Effect>
-                                    <DropShadowEffect Direction="315" ShadowDepth="6" BlurRadius="16"
+                                    <DropShadowEffect Direction="315" ShadowDepth="5" BlurRadius="13"
                                                       Color="{DynamicResource ShadowDarkColor}"
                                                       Opacity="0.16"
                                                       RenderingBias="Performance"/>
@@ -129,9 +183,9 @@
                                     Background="#BFC3C7"
                                     CornerRadius="12">
                                 <Border.Effect>
-                                    <DropShadowEffect Direction="135" ShadowDepth="3" BlurRadius="9"
+                                    <DropShadowEffect Direction="135" ShadowDepth="3" BlurRadius="7"
                                                       Color="{DynamicResource BtnShadowLightColor}"
-                                                      Opacity="0.38"
+                                                      Opacity="0.46"
                                                       RenderingBias="Performance"/>
                                 </Border.Effect>
                             </Border>
@@ -141,7 +195,7 @@
                                     Background="#BFC3C7"
                                     CornerRadius="12">
                                 <Border.Effect>
-                                    <DropShadowEffect Direction="315" ShadowDepth="3" BlurRadius="9"
+                                    <DropShadowEffect Direction="315" ShadowDepth="3" BlurRadius="8"
                                                       Color="{DynamicResource BtnShadowDarkColor}"
                                                       Opacity="0.17"
                                                       RenderingBias="Performance"/>
@@ -171,13 +225,13 @@
                                     </Border.Effect>
                                 </Border>
                                 <!-- Bottom-Right Light Inner Highlight -->
-                                <Border Margin="0,0,-6,-6"
-                                        BorderThickness="0,0,6,6"
-                                        BorderBrush="#F2F4F7"
+                                <Border Margin="0,0,-4,-4"
+                                        BorderThickness="0,0,5,5"
+                                        BorderBrush="#FFFFFF"
                                         CornerRadius="14"
-                                        Opacity="0.34">
+                                        Opacity="0.46">
                                     <Border.Effect>
-                                        <BlurEffect Radius="7"/>
+                                        <BlurEffect Radius="6"/>
                                     </Border.Effect>
                                 </Border>
                             </Grid>
@@ -252,14 +306,14 @@
                                 </Border.Effect>
                             </Border>
                             <!-- Bottom-Right Light Inner Highlight -->
-                            <Border Margin="0,0,-6,-6"
-                                    BorderThickness="0,0,6,6"
-                                    BorderBrush="#F2F4F7"
+                            <Border Margin="0,0,-4,-4"
+                                    BorderThickness="0,0,5,5"
+                                    BorderBrush="#FFFFFF"
                                     CornerRadius="18"
-                                    Opacity="0.36"
+                                    Opacity="0.48"
                                     IsHitTestVisible="False">
                                 <Border.Effect>
-                                    <BlurEffect Radius="8"/>
+                                    <BlurEffect Radius="6"/>
                                 </Border.Effect>
                             </Border>
                             <ScrollViewer x:Name="PART_ContentHost" Padding="{TemplateBinding Padding}"/>
@@ -300,9 +354,9 @@
                                     Background="#BFC3C7"
                                     CornerRadius="16">
                                 <Border.Effect>
-                                    <DropShadowEffect Direction="135" ShadowDepth="4" BlurRadius="9"
+                                    <DropShadowEffect Direction="135" ShadowDepth="4" BlurRadius="8"
                                                       Color="{DynamicResource ShadowLightColor}"
-                                                      Opacity="0.36"
+                                                      Opacity="0.44"
                                                       RenderingBias="Performance"/>
                                 </Border.Effect>
                             </Border>
@@ -530,9 +584,9 @@
                                                 <Grid Grid.Column="2" Width="32" Height="32" VerticalAlignment="Center">
                                                     <Border CornerRadius="16" Background="#BFC3C7">
                                                         <Border.Effect>
-                                                            <DropShadowEffect Direction="135" ShadowDepth="2" BlurRadius="6"
+                                                            <DropShadowEffect Direction="135" ShadowDepth="2" BlurRadius="5"
                                                                               Color="{DynamicResource BtnShadowLightColor}"
-                                                                              Opacity="0.36"
+                                                                              Opacity="0.44"
                                                                               RenderingBias="Performance"/>
                                                         </Border.Effect>
                                                     </Border>
@@ -659,18 +713,18 @@
                                         </Border.Effect>
                                     </Border>
                                     <!-- Bottom-Right Light Inner Highlight -->
-                                    <Border Margin="0,0,-6,-6"
-                                            BorderThickness="0,0,6,6"
-                                            BorderBrush="#F2F4F7"
+                                    <Border Margin="0,0,-4,-4"
+                                            BorderThickness="0,0,5,5"
+                                            BorderBrush="#FFFFFF"
                                             CornerRadius="18"
-                                            Opacity="0.36"
+                                            Opacity="0.48"
                                             IsHitTestVisible="False">
                                         <Border.Effect>
-                                            <BlurEffect Radius="8"/>
+                                            <BlurEffect Radius="6"/>
                                         </Border.Effect>
                                     </Border>
 
-                                    <ScrollViewer x:Name="ScrollLogs" VerticalScrollBarVisibility="Auto" Padding="14,10">
+                                    <ScrollViewer x:Name="ScrollLogs" VerticalScrollBarVisibility="Auto" Padding="14,10,8,10">
                                         <TextBox x:Name="TxtClientLog"
                                                  Background="Transparent"
                                                  Foreground="{DynamicResource LogBoxFg}"

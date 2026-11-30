@@ -51,8 +51,8 @@
                         <Grid x:Name="BtnRoot">
                             <Border x:Name="BtnLightShadow" Background="#BFC3C7" CornerRadius="12">
                                 <Border.Effect>
-                                    <DropShadowEffect Direction="135" ShadowDepth="3" BlurRadius="8"
-                                                      Color="#F8FAFC" Opacity="0.38" RenderingBias="Performance"/>
+                                    <DropShadowEffect Direction="135" ShadowDepth="3" BlurRadius="7"
+                                                      Color="#FFFFFF" Opacity="0.46" RenderingBias="Performance"/>
                                 </Border.Effect>
                             </Border>
                             <Border x:Name="BtnDarkShadow" Background="#BFC3C7" CornerRadius="12">
@@ -78,9 +78,9 @@
                                         <BlurEffect Radius="7"/>
                                     </Border.Effect>
                                 </Border>
-                                <Border Margin="0,0,-6,-6" BorderThickness="0,0,6,6" BorderBrush="#F2F4F7" CornerRadius="14" Opacity="0.34">
+                                <Border Margin="0,0,-4,-4" BorderThickness="0,0,5,5" BorderBrush="#FFFFFF" CornerRadius="14" Opacity="0.46">
                                     <Border.Effect>
-                                        <BlurEffect Radius="7"/>
+                                        <BlurEffect Radius="6"/>
                                     </Border.Effect>
                                 </Border>
                             </Grid>
@@ -174,7 +174,7 @@
                     <Grid Grid.Column="0" Width="44" Height="44" VerticalAlignment="Top" Margin="0,2,16,0">
                         <Border CornerRadius="22" Background="#BFC3C7">
                             <Border.Effect>
-                                <DropShadowEffect Direction="135" ShadowDepth="2" BlurRadius="6" Color="#F8FAFC" Opacity="0.38" RenderingBias="Performance"/>
+                                <DropShadowEffect Direction="135" ShadowDepth="2" BlurRadius="5" Color="#FFFFFF" Opacity="0.44" RenderingBias="Performance"/>
                             </Border.Effect>
                         </Border>
                         <Border CornerRadius="22" Background="#BFC3C7">
