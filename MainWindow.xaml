@@ -62,9 +62,9 @@
         <SolidColorBrush x:Key="BadgeBg" Color="#B7BBC0"/>
 
         <!-- Softened Neumorphic Physics Colors for Dual Drop Shadows -->
-        <Color x:Key="ShadowLightColor">#F2F4F7</Color>
+        <Color x:Key="ShadowLightColor">#F8FAFC</Color>
         <Color x:Key="ShadowDarkColor">#080808</Color>
-        <Color x:Key="BtnShadowLightColor">#F2F4F7</Color>
+        <Color x:Key="BtnShadowLightColor">#F8FAFC</Color>
         <Color x:Key="BtnShadowDarkColor">#080808</Color>
         <Color x:Key="RecentFadeStartColor">#00BFC3C7</Color>
         <Color x:Key="RecentFadeMidColor">#A0BFC3C7</Color>
@@ -84,7 +84,7 @@
                                 <Border.Effect>
                                     <DropShadowEffect Direction="135" ShadowDepth="6" BlurRadius="16"
                                                       Color="{DynamicResource ShadowLightColor}"
-                                                      Opacity="0.24"
+                                                      Opacity="0.36"
                                                       RenderingBias="Performance"/>
                                 </Border.Effect>
                             </Border>
@@ -131,7 +131,7 @@
                                 <Border.Effect>
                                     <DropShadowEffect Direction="135" ShadowDepth="3" BlurRadius="9"
                                                       Color="{DynamicResource BtnShadowLightColor}"
-                                                      Opacity="0.26"
+                                                      Opacity="0.38"
                                                       RenderingBias="Performance"/>
                                 </Border.Effect>
                             </Border>
@@ -256,7 +256,7 @@
                                     BorderThickness="0,0,6,6"
                                     BorderBrush="#F2F4F7"
                                     CornerRadius="18"
-                                    Opacity="0.28"
+                                    Opacity="0.36"
                                     IsHitTestVisible="False">
                                 <Border.Effect>
                                     <BlurEffect Radius="8"/>
@@ -302,7 +302,7 @@
                                 <Border.Effect>
                                     <DropShadowEffect Direction="135" ShadowDepth="4" BlurRadius="9"
                                                       Color="{DynamicResource ShadowLightColor}"
-                                                      Opacity="0.24"
+                                                      Opacity="0.36"
                                                       RenderingBias="Performance"/>
                                 </Border.Effect>
                             </Border>
@@ -532,7 +532,7 @@
                                                         <Border.Effect>
                                                             <DropShadowEffect Direction="135" ShadowDepth="2" BlurRadius="6"
                                                                               Color="{DynamicResource BtnShadowLightColor}"
-                                                                              Opacity="0.24"
+                                                                              Opacity="0.36"
                                                                               RenderingBias="Performance"/>
                                                         </Border.Effect>
                                                     </Border>
@@ -663,7 +663,7 @@
                                             BorderThickness="0,0,6,6"
                                             BorderBrush="#F2F4F7"
                                             CornerRadius="18"
-                                            Opacity="0.28"
+                                            Opacity="0.36"
                                             IsHitTestVisible="False">
                                         <Border.Effect>
                                             <BlurEffect Radius="8"/>
