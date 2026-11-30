@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "2.0.2"
+  #define MyAppVersion "2.0.3"
 #endif
 #ifndef PublishDir
   #define PublishDir "..\publish"
@@ -40,7 +40,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
-Name: "autostart"; Description: "Запускать VibeDesk при входе в Windows (свёрнутым в трей)"; GroupDescription: "Система:"
+Name: "autostart"; Description: "Запускать VibeDesk при входе в Windows (свёрнутым в трей, без запроса UAC)"; GroupDescription: "Система:"
 Name: "firewall"; Description: "Разрешить VibeDesk в Брандмауэре Windows (UDP 15890)"; GroupDescription: "Система:"
 
 [Files]
@@ -53,17 +53,20 @@ Name: "{group}\Удалить VibeDesk"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\VibeDesk"; Filename: "{app}\VibeDesk.exe"; IconFilename: "{app}\VibeDesk.exe"; AppUserModelID: "Gera9997.VibeDesk"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "VibeDesk"; ValueData: """{app}\VibeWatchdog.exe"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
+; Clean up legacy HKCU Run entry from older setups if present
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "VibeDesk"; Flags: deletevalue uninsdeletevalue
 
 [Run]
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""VibeDesk UDP 15890"""; Flags: runhidden; Tasks: firewall
 Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""VibeDesk UDP 15890"" dir=in action=allow protocol=UDP localport=15890"; Flags: runhidden; Tasks: firewall
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""VibeDesk App"""; Flags: runhidden; Tasks: firewall
 Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""VibeDesk App"" dir=in action=allow program=""{app}\VibeDesk.exe"" enable=yes"; Flags: runhidden; Tasks: firewall
-Filename: "{app}\VibeDesk.exe"; Description: "{cm:LaunchProgram,VibeDesk}"; Flags: nowait postinstall skipifsilent runasoriginaluser
-Filename: "{app}\VibeDesk.exe"; Flags: nowait postinstall skipifnotsilent runasoriginaluser
+Filename: "schtasks"; Parameters: "/Create /TN ""VibeDeskAutoStart"" /TR ""\""{app}\VibeWatchdog.exe\"" --minimized"" /SC ONLOGON /RL HIGHEST /F"; Flags: runhidden; Tasks: autostart
+Filename: "{app}\VibeDesk.exe"; Description: "{cm:LaunchProgram,VibeDesk}"; Flags: nowait postinstall shellexec skipifsilent
+Filename: "{app}\VibeDesk.exe"; Flags: nowait postinstall shellexec skipifnotsilent
 
 [UninstallRun]
+Filename: "schtasks"; Parameters: "/Delete /TN ""VibeDeskAutoStart"" /F"; Flags: runhidden; RunOnceId: "RemoveAutoStartTask"
 Filename: "taskkill"; Parameters: "/F /IM VibeWatchdog.exe"; Flags: runhidden; RunOnceId: "KillWatchdog"
 Filename: "taskkill"; Parameters: "/F /IM VibeDesk.exe"; Flags: runhidden; RunOnceId: "KillVibeDesk"
 

@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using Microsoft.Win32;
@@ -15,12 +16,14 @@ namespace VibeDesk.Infrastructure
     }
 
     /// <summary>
-    /// Persists user preferences in settings.json and manages Windows startup registration.
+    /// Persists user preferences in settings.json and manages elevated Windows Task Scheduler autostart
+    /// (since VibeDesk requires administrator privileges, HKCU\Run is skipped by Windows UAC).
     /// </summary>
     public sealed class AppSettings
     {
         private const string RunRegistryKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string RunValueName = "VibeDesk";
+        private const string TaskName = "VibeDeskAutoStart";
 
         private readonly string _filePath;
         public AppSettingsData Data { get; private set; } = new();
@@ -65,6 +68,13 @@ namespace VibeDesk.Infrastructure
         {
             try
             {
+                int code = RunSchtasks($"/Query /TN \"{TaskName}\"");
+                if (code == 0) return true;
+            }
+            catch { }
+
+            try
+            {
                 using var key = Registry.CurrentUser.OpenSubKey(RunRegistryKey, writable: false);
                 return key?.GetValue(RunValueName) is string val && !string.IsNullOrWhiteSpace(val);
             }
@@ -78,28 +88,48 @@ namespace VibeDesk.Infrastructure
         {
             try
             {
-                using var key = Registry.CurrentUser.OpenSubKey(RunRegistryKey, writable: true)
-                    ?? Registry.CurrentUser.CreateSubKey(RunRegistryKey, writable: true);
-
-                if (key == null) return false;
+                // Clean up legacy HKCU\Run entry if present
+                try
+                {
+                    using var key = Registry.CurrentUser.OpenSubKey(RunRegistryKey, writable: true);
+                    key?.DeleteValue(RunValueName, throwOnMissingValue: false);
+                }
+                catch { }
 
                 if (enabled)
                 {
                     string exeToRun = File.Exists(AppPaths.WatchdogExePath)
                         ? AppPaths.WatchdogExePath
                         : AppPaths.VibeDeskExePath;
-                    key.SetValue(RunValueName, $"\"{exeToRun}\" --minimized");
+                    string args = $"/Create /TN \"{TaskName}\" /TR \"\\\"{exeToRun}\\\" --minimized\" /SC ONLOGON /RL HIGHEST /F";
+                    return RunSchtasks(args) == 0;
                 }
                 else
                 {
-                    key.DeleteValue(RunValueName, throwOnMissingValue: false);
+                    int code = RunSchtasks($"/Delete /TN \"{TaskName}\" /F");
+                    return code == 0 || !IsAutoStartEnabled();
                 }
-                return true;
             }
             catch
             {
                 return false;
             }
+        }
+
+        private static int RunSchtasks(string arguments)
+        {
+            using var proc = Process.Start(new ProcessStartInfo
+            {
+                FileName = "schtasks.exe",
+                Arguments = arguments,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            });
+            if (proc == null) return -1;
+            proc.WaitForExit(5000);
+            return proc.ExitCode;
         }
     }
 }
