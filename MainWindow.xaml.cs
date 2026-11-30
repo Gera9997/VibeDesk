@@ -9,6 +9,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -85,6 +86,7 @@ namespace VibeDesk
         public string? Alias { get; set; }
         public DateTime LastConnected { get; set; }
 
+        [JsonIgnore]
         public bool? IsOnline
         {
             get => _isOnline;
@@ -101,6 +103,7 @@ namespace VibeDesk
             }
         }
 
+        [JsonIgnore]
         public Brush StatusBrush => IsOnline switch
         {
             true => new SolidColorBrush(Color.FromRgb(0x4C, 0xAF, 0x50)), // Green
@@ -108,6 +111,7 @@ namespace VibeDesk
             null => new SolidColorBrush(Color.FromRgb(0xC2, 0xA8, 0x78))   // Amber checking
         };
 
+        [JsonIgnore]
         public string StatusToolTip => IsOnline switch
         {
             true => "Порт доступен (хост в сети)",
@@ -115,12 +119,14 @@ namespace VibeDesk
             null => "Проверка доступности хоста..."
         };
 
+        [JsonIgnore]
         public string FormattedId => DeviceIdentity.IsValidVibeId(DeviceId)
             ? DeviceIdentity.FormatVibeId(DeviceId)
             : DeviceId.Length == 6
                 ? $"{DeviceId[..3]} {DeviceId[3..]}"
                 : DeviceId;
 
+        [JsonIgnore]
         public string DisplayName => string.IsNullOrWhiteSpace(Alias) ? FormattedId : Alias;
 
         public void NotifyDisplayChanged()
@@ -129,6 +135,7 @@ namespace VibeDesk
             OnPropertyChanged(nameof(StatusSubtitle));
         }
 
+        [JsonIgnore]
         public string LastConnectedStr
         {
             get
@@ -142,6 +149,7 @@ namespace VibeDesk
             }
         }
 
+        [JsonIgnore]
         public string StatusSubtitle
         {
             get
@@ -158,6 +166,7 @@ namespace VibeDesk
             }
         }
 
+        [JsonIgnore]
         public ImageSource ThumbnailSource
         {
             get
@@ -1514,14 +1523,18 @@ namespace VibeDesk
                     {
                         // Исключаем собственный DeviceId (нельзя подключаться к самому себе) и пустые записи
                         var filtered = list
-                            .Where(r => !string.IsNullOrWhiteSpace(r.DeviceId) && r.DeviceId != _myDeviceId)
+                            .Where(r => !string.IsNullOrWhiteSpace(r.DeviceId) &&
+                                        !DeviceIdentity.NormalizeVibeId(r.DeviceId).Equals(_myDeviceId, StringComparison.OrdinalIgnoreCase))
                             .OrderByDescending(r => r.LastConnected)
                             .Take(10);
                         _recentConnections = new ObservableCollection<RecentConnection>(filtered);
                     }
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                AppendLog($"⚠️ Не удалось загрузить недавние подключения: {ex.Message}");
+            }
 
             ListRecentConnections.ItemsSource = _recentConnections;
             RefreshRecentVisibility();
@@ -1581,7 +1594,10 @@ namespace VibeDesk
                     new JsonSerializerOptions { WriteIndented = true });
                 AppPaths.WriteAllTextAtomic(RecentFilePath, json);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                AppendLog($"⚠️ Не удалось сохранить недавние подключения: {ex.Message}");
+            }
         }
 
         private void AddRecentConnection(string target)

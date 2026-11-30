@@ -475,6 +475,24 @@ namespace VibeDesk.Tests
                 Assert.IsFalse(reloaded.Data.MinimizeToTrayOnClose);
                 Assert.AreEqual(60, reloaded.Data.StreamFps);
                 Assert.AreEqual(0.5f, reloaded.Data.StreamScale, 0.001f);
+
+                // Verify RecentConnection serializes cleanly without touching WPF UI properties (ThumbnailSource / StatusBrush)
+                var recent = new System.Collections.Generic.List<VibeDesk.RecentConnection>
+                {
+                    new VibeDesk.RecentConnection
+                    {
+                        DeviceId = "LHPK9C7XM",
+                        Alias = "Домашний ПК",
+                        LastConnected = new DateTime(2026, 11, 30, 22, 20, 0),
+                        IsOnline = true
+                    }
+                };
+                string recentJson = System.Text.Json.JsonSerializer.Serialize(recent);
+                var parsedRecent = System.Text.Json.JsonSerializer.Deserialize<System.Collections.Generic.List<VibeDesk.RecentConnection>>(recentJson);
+                Assert.IsNotNull(parsedRecent);
+                Assert.AreEqual(1, parsedRecent.Count);
+                Assert.AreEqual("LHPK9C7XM", parsedRecent[0].DeviceId);
+                Assert.AreEqual("Домашний ПК", parsedRecent[0].Alias);
             }
             finally
             {
