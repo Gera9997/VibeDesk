@@ -118,12 +118,14 @@ namespace VibeDesk.Network.P2P
                 "https://checkip.amazonaws.com"
             };
 
-            using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromMilliseconds(timeoutMs) };
+            using var cts = new System.Threading.CancellationTokenSource(Math.Max(200, timeoutMs));
+            using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromMilliseconds(Math.Min(timeoutMs, 1500)) };
             foreach (var url in services)
             {
+                if (cts.IsCancellationRequested) break;
                 try
                 {
-                    string res = (await http.GetStringAsync(url)).Trim();
+                    string res = (await http.GetStringAsync(url, cts.Token)).Trim();
                     if (IPAddress.TryParse(res, out var parsed))
                     {
                         return parsed;

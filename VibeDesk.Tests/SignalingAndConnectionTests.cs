@@ -111,6 +111,63 @@ namespace VibeDesk.Tests
         }
 
         [TestMethod]
+        public async Task TestP2PSignalingSignedExchangeAndDeduplication()
+        {
+            var hostIdentity = VibeDesk.Security.DeviceIdentity.GenerateNew();
+            var clientIdentity = VibeDesk.Security.DeviceIdentity.GenerateNew();
+            using var hostSignaling = new P2PSignaling(hostIdentity);
+            using var clientSignaling = new P2PSignaling(clientIdentity);
+
+            int callbackCount = 0;
+            await hostSignaling.RegisterHostAsync(hostIdentity.VibeId, clientReq =>
+            {
+                System.Threading.Interlocked.Increment(ref callbackCount);
+                return Task.FromResult<PeerEndpointInfo?>(new PeerEndpointInfo
+                {
+                    DeviceId = hostIdentity.VibeId,
+                    LocalIp = "192.168.0.20",
+                    LocalPort = 15890,
+                    PublicIp = "203.0.113.10",
+                    PublicPort = 15890
+                });
+            });
+
+            var clientInfo = new PeerEndpointInfo
+            {
+                DeviceId = clientIdentity.VibeId,
+                LocalIp = "192.168.0.11",
+                LocalPort = 15891
+            };
+
+            var received = await clientSignaling.RequestHostEndpointsAsync(hostIdentity.VibeId, clientInfo, timeoutMs: 10000);
+            Assert.IsNotNull(received, "Signed signaling across multi-broker slots must return host endpoints");
+            Assert.AreEqual(hostIdentity.VibeId, received.DeviceId);
+            Assert.IsTrue(P2PSignaling.VerifyEndpointInfo(received, hostIdentity.VibeId));
+
+            // Allow any duplicate broker delivery to settle and verify callback ran only once for this RequestId
+            await Task.Delay(500);
+            Assert.AreEqual(1, callbackCount, "Host callback should be deduplicated per RequestId across brokers");
+        }
+
+        [TestMethod]
+        public async Task TestP2PSignalingUnreachableBrokerReturnsNullWithoutThrowing()
+        {
+            var clientIdentity = VibeDesk.Security.DeviceIdentity.GenerateNew();
+            using var signaling = new P2PSignaling(clientIdentity);
+            signaling.ConfigureCustomBroker("127.0.0.1", 19999, useTls: false);
+
+            var info = new PeerEndpointInfo
+            {
+                DeviceId = clientIdentity.VibeId,
+                LocalIp = "127.0.0.1",
+                LocalPort = 15891
+            };
+
+            var res = await signaling.RequestHostEndpointsAsync("222333444", info, timeoutMs: 2500);
+            Assert.IsNull(res);
+        }
+
+        [TestMethod]
         public void TestStunPacketCreationAndParsing()
         {
             byte[] req = StunResolver.CreateBindingRequest();

@@ -239,6 +239,10 @@ namespace VibeDesk
 
             _host = new VibeHost(VibeHost.DefaultPort, _identity, _securityStore, _rateLimiter);
             _signaling = new P2PSignaling(_identity);
+            _signaling.OnLog += log =>
+            {
+                Dispatcher.InvokeAsync(() => AppendLog($"[Signaling] {log}"));
+            };
             if (!string.IsNullOrWhiteSpace(_securityStore.CustomSignalingHost))
             {
                 _signaling.ConfigureCustomBroker(_securityStore.CustomSignalingHost, _securityStore.CustomSignalingPort, _securityStore.CustomSignalingUseTls);
@@ -584,13 +588,10 @@ namespace VibeDesk
         {
             AppendLog("📡 Подключение к глобальной сети VibeDesk (MQTT)...");
 
-            _signaling.OnLog += log =>
+            try
             {
-                Dispatcher.InvokeAsync(() => AppendLog($"[Signaling] {log}"));
-            };
-
-            await _signaling.RegisterHostAsync(_myDeviceId, async clientReq =>
-            {
+                await _signaling.RegisterHostAsync(_myDeviceId, async clientReq =>
+                {
                 var bestPubEp = _physicalPublicEndPoint ?? _myPublicEndPoint;
                 string pubIpStr = bestPubEp?.Address.ToString() ?? "";
                 int pubPort = bestPubEp?.Port ?? _host.Port;
@@ -696,8 +697,12 @@ namespace VibeDesk
                     _ = Dispatcher.InvokeAsync(() => AppendLog("🛡️ [RateLimit] Достигнут лимит одновременных UDP-punch сессий."));
                 }
 
-                // ★ Фаза 2: Свежий STUN через активный сокет хоста — узнаём АКТУАЛЬНЫЙ внешний IP:порт
-                var freshStunEp = await _host.QueryStunOverActiveSocketAsync(timeoutMs: 1200);
+                // ★ Фаза 2 и 4: параллельно получаем актуальный STUN и HTTP IP (не дольше 1.2 сек суммарно)
+                var stunTask = _host.QueryStunOverActiveSocketAsync(timeoutMs: 1200);
+                var httpTask = StunResolver.GetPublicIpHttpAsync(1000);
+                await Task.WhenAll(stunTask, httpTask);
+
+                var freshStunEp = stunTask.Result;
                 if (freshStunEp != null)
                 {
                     _physicalPublicEndPoint = freshStunEp;
@@ -716,16 +721,7 @@ namespace VibeDesk
                 int stunPort = freshStunEp?.Port ?? (_physicalPublicEndPoint?.Port ?? _host.Port);
 
                 // HTTP IP может отличаться от STUN если трафик идёт через VPN/прокси
-                string httpIpStr = "";
-                try
-                {
-                    var httpIp = await StunResolver.GetPublicIpHttpAsync(2000);
-                    if (httpIp != null)
-                    {
-                        httpIpStr = httpIp.ToString();
-                    }
-                }
-                catch { }
+                string httpIpStr = httpTask.Result?.ToString() ?? "";
 
                 // Если оба пустые — полный офлайн
                 string bestPhysIp = !string.IsNullOrEmpty(stunIpStr) ? stunIpStr : httpIpStr;
@@ -752,7 +748,12 @@ namespace VibeDesk
                 }
 
                 return responseInfo;
-            });
+                });
+            }
+            catch (Exception ex)
+            {
+                AppendLog($"❌ [Signaling] Ошибка инициализации сигналинга: {ex.Message}");
+            }
         }
 
         private async void BtnConnect_Click(object sender, RoutedEventArgs e)
@@ -778,6 +779,9 @@ namespace VibeDesk
             bool isCryptoId = DeviceIdentity.IsValidVibeId(normalizedId);
             AppendLog($"\n--- Запуск подключения к: {(isCryptoId ? FormatId(normalizedId) : target)} ---");
 
+            VibeClient? activeClient = null;
+            bool sessionOpened = false;
+
             try
             {
                 string connectIp = target.Replace(" ", "");
@@ -801,6 +805,7 @@ namespace VibeDesk
 
                     // 3. Запускаем защищённый клиентский сокет на порту 15891
                     var client = new VibeClient(_identity);
+                    activeClient = client;
                     client.ExpectedHostVibeId = target;
                     client.InterfaceIndex = _myInterfaceIndex;
                     client.Start(VibeClient.DefaultClientPort, bindIp: _myLocalIp);
@@ -835,7 +840,7 @@ namespace VibeDesk
                         if (lanConnected)
                         {
                             AppendLog($"⚡ Канал по локальной сети открыт ({lanEp})!");
-                            await CompleteClientAuthAndOpenSessionAsync(client, target);
+                            sessionOpened = await CompleteClientAuthAndOpenSessionAsync(client, target);
                             return;
                         }
                         else
@@ -861,7 +866,7 @@ namespace VibeDesk
                     };
 
                     AppendLog($"📤 Запрос хосту через защищённый сигналинг (клиентский сокет: {clientPubIp}:{clientPubPort})...");
-                    var hostInfo = await _signaling.RequestHostEndpointsAsync(target, myInfo, timeoutMs: 7000);
+                    var hostInfo = await _signaling.RequestHostEndpointsAsync(target, myInfo, timeoutMs: 8500);
 
                     if (hostInfo == null)
                     {
@@ -872,16 +877,14 @@ namespace VibeDesk
                             bool punchConnected = await TryConnectAsync(client, _lastPunchReceivedFrom.Address.ToString(), _lastPunchReceivedFrom.Port, timeoutMs: 3500);
                             if (punchConnected)
                             {
-                                await CompleteClientAuthAndOpenSessionAsync(client, target);
+                                sessionOpened = await CompleteClientAuthAndOpenSessionAsync(client, target);
                                 return;
                             }
                         }
 
-                        client.Dispose();
                         AppendLog($"❌ Хост с ID {FormatId(target)} не ответил ни в локальной сети, ни через глобальный сервер.");
                         AppendLog("   Подсказка: убедитесь, что VibeDesk запущен на удаленном ПК и нажмите на нем кнопку '🛡️ Брандмауэр'.");
                         VibeMessageBox.Show(this, $"Устройство с ID {FormatId(target)} не отвечает.\n\nУбедитесь, что VibeDesk запущен на удаленном ПК и разрешен в Брандмауэре Windows.", "VibeDesk", MessageBoxButton.OK, MessageBoxImage.Information);
-                        BtnConnect.IsEnabled = true;
                         return;
                     }
 
@@ -1045,11 +1048,10 @@ namespace VibeDesk
 
                     if (connected)
                     {
-                        await CompleteClientAuthAndOpenSessionAsync(client, target);
+                        sessionOpened = await CompleteClientAuthAndOpenSessionAsync(client, target);
                     }
                     else
                     {
-                        client.Dispose();
                         AppendLog("❌ Не удалось установить прямое соединение.");
                         AppendLog("   Диагностика:");
                         AppendLog("   1. Если ПК в одной квартире: проверьте, что оба в одной Wi-Fi сети.");
@@ -1078,6 +1080,7 @@ namespace VibeDesk
 
                 // Direct IP mode
                 var directClient = new VibeClient(_identity);
+                activeClient = directClient;
                 directClient.InterfaceIndex = _myInterfaceIndex;
                 directClient.Start(VibeClient.DefaultClientPort);
                 directClient.OnStatusChanged += status => Dispatcher.InvokeAsync(() => AppendLog($"[Клиент] {status}"));
@@ -1087,11 +1090,10 @@ namespace VibeDesk
 
                 if (directConnected)
                 {
-                    await CompleteClientAuthAndOpenSessionAsync(directClient, connectIp);
+                    sessionOpened = await CompleteClientAuthAndOpenSessionAsync(directClient, connectIp);
                 }
                 else
                 {
-                    directClient.Dispose();
                     AppendLog($"❌ Не удалось подключиться к {connectIp}:{connectPort}.");
                     AppendLog("💡 Если ПК в одной локальной сети: нажмите на удаленном ПК кнопку '🛡️ Брандмауэр' в VibeDesk, чтобы разрешить входящие пакеты.");
                     VibeMessageBox.Show(this, $"Не удалось подключиться к {connectIp}:{connectPort}.\n\nУбедитесь, что на удаленном ПК в VibeDesk разрешен Брандмауэр.", "VibeDesk", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -1104,18 +1106,22 @@ namespace VibeDesk
             }
             finally
             {
+                if (!sessionOpened && activeClient != null)
+                {
+                    try { activeClient.Dispose(); } catch { }
+                }
                 BtnConnect.IsEnabled = true;
             }
         }
 
-        private async Task CompleteClientAuthAndOpenSessionAsync(VibeClient client, string sessionDisplayTarget)
+        private async Task<bool> CompleteClientAuthAndOpenSessionAsync(VibeClient client, string sessionDisplayTarget)
         {
             bool handshakeOk = await client.WaitForHandshakeAsync(5000);
             if (!handshakeOk)
             {
                 client.Dispose();
                 AppendLog("❌ Криптографическое рукопожатие не завершилось или было отклонено.");
-                return;
+                return false;
             }
 
             AppendLog($"🔐 Рукопожатие X25519+AES-GCM успешно (код сверки SAS: {client.SasDisplay}). Ожидание подтверждения...");
@@ -1139,7 +1145,7 @@ namespace VibeDesk
                 {
                     client.Dispose();
                     AppendLog("Отмена ввода пароля.");
-                    return;
+                    return false;
                 }
 
                 authOutcome = await client.AuthenticateAsync(AuthMode.Password, pwd);
@@ -1158,9 +1164,10 @@ namespace VibeDesk
                 };
                 AppendLog($"🚫 Авторизация не пройдена: {reason}");
                 VibeMessageBox.Show(this, reason, "Доступ отклонён", MessageBoxButton.OK, MessageBoxImage.Warning);
-                return;
+                return false;
             }
 
+            bool opened = false;
             Dispatcher.Invoke(() =>
             {
                 try
@@ -1169,12 +1176,14 @@ namespace VibeDesk
                     var sessionWindow = new RemoteSessionWindow(client, sessionDisplayTarget) { Owner = this };
                     sessionWindow.Closed += (s, ev) => Dispatcher.InvokeAsync(LoadRecentConnections);
                     sessionWindow.Show();
+                    opened = true;
                 }
                 catch (Exception winEx)
                 {
                     AppendLog($"❌ Ошибка создания окна: {winEx.GetType().Name}: {winEx.Message}");
                 }
             });
+            return opened;
         }
 
         private async Task<bool> TryConnectAsync(VibeClient client, string ip, int port, int timeoutMs)
