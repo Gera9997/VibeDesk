@@ -368,6 +368,14 @@ namespace VibeDesk
             _appSettings.Save();
             _trayManager?.Dispose();
             _trayManager = null;
+
+            _ = Task.Run(() =>
+            {
+                try { _host.Dispose(); } catch { }
+                try { _signaling.Dispose(); } catch { }
+            });
+
+            try { (Application.Current as App)?.ReleaseInstanceLockForRestart(); } catch { }
         }
 
         public void ExitApplication()

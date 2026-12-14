@@ -361,6 +361,7 @@ namespace VibeDesk.Update
             };
 
             Exception? lastError = null;
+            bool downloadedAndVerified = false;
 
             foreach (var url in candidateUrls)
             {
@@ -408,16 +409,8 @@ namespace VibeDesk.Update
 
                     // Verify SHA-256 checksum & optional Ed25519 signature if provided in release
                     await VerifyDownloadedUpdateAsync(updateFilePath, effectiveUrl, checksumsUrl, checksumsSigUrl, cancellationToken);
-
-                    if (useInstaller)
-                    {
-                        RunSilentInstallerAndExit(updateFilePath, onBeforeExit);
-                    }
-                    else
-                    {
-                        ApplyUpdateAndRestart(updateFilePath, currentExe, onBeforeExit);
-                    }
-                    return true;
+                    downloadedAndVerified = true;
+                    break;
                 }
                 catch (Exception ex)
                 {
@@ -426,20 +419,46 @@ namespace VibeDesk.Update
                 }
             }
 
-            throw new IOException($"Не удалось загрузить файл обновления (проверены прямой сервер и зеркала): {lastError?.Message}", lastError);
+            if (!downloadedAndVerified)
+            {
+                throw new IOException($"Не удалось загрузить файл обновления (проверены прямой сервер и зеркала): {lastError?.Message}", lastError);
+            }
+
+            if (useInstaller)
+            {
+                RunSilentInstallerAndExit(updateFilePath, onBeforeExit);
+            }
+            else
+            {
+                ApplyUpdateAndRestart(updateFilePath, currentExe, onBeforeExit);
+            }
+            return true;
+        }
+
+        private static void InvokeOnBeforeExit(Action? onBeforeExit)
+        {
+            try { onBeforeExit?.Invoke(); } catch { }
         }
 
         private static void RunSilentInstallerAndExit(string installerPath, Action? onBeforeExit)
         {
-            Process.Start(new ProcessStartInfo
+            string installDir = AppPaths.InstallDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string setupLog = Path.Combine(AppPaths.LogsDirectory, $"setup_update_{DateTime.Now:yyyyMMdd_HHmmss}.log");
+            try { Directory.CreateDirectory(AppPaths.LogsDirectory); } catch { }
+
+            // Pass exact target directory and log path; avoid /SUPPRESSMSGBOXES so real errors aren't swallowed silently,
+            // and avoid /RESTARTAPPLICATIONS because Inno's [Run] launches the updated app after closing.
+            var psi = new ProcessStartInfo
             {
                 FileName = installerPath,
-                Arguments = "/SILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS",
+                Arguments = $"/SILENT /CLOSEAPPLICATIONS /DIR=\"{installDir}\" /LOG=\"{setupLog}\"",
                 UseShellExecute = true,
                 WorkingDirectory = Path.GetDirectoryName(installerPath)
-            });
+            };
 
-            try { onBeforeExit?.Invoke(); } catch { }
+            var proc = Process.Start(psi) ?? throw new IOException("Не удалось запустить установщик обновления.");
+
+            InvokeOnBeforeExit(onBeforeExit);
             Environment.Exit(0);
         }
 
@@ -500,54 +519,133 @@ namespace VibeDesk.Update
             throw new IOException($"Не удалось скачать файл проверки целостности: {url}");
         }
 
+        internal static void TryReplaceExecutableInPlace(string newFilePath, string currentExe, string backupPath)
+        {
+            bool movedOldToBackup = false;
+            try
+            {
+                try { if (File.Exists(backupPath)) File.Delete(backupPath); } catch { }
+
+                File.Move(currentExe, backupPath, overwrite: true);
+                movedOldToBackup = true;
+
+                Exception? lastMoveEx = null;
+                for (int attempt = 0; attempt < 12; attempt++)
+                {
+                    try
+                    {
+                        File.Move(newFilePath, currentExe, overwrite: true);
+                        return;
+                    }
+                    catch (IOException ioEx) when (attempt < 11)
+                    {
+                        lastMoveEx = ioEx;
+                        Thread.Sleep(250);
+                    }
+                }
+
+                throw lastMoveEx ?? new IOException("Не удалось переместить загруженный файл обновления.");
+            }
+            catch
+            {
+                if (movedOldToBackup && !File.Exists(currentExe) && File.Exists(backupPath))
+                {
+                    try { File.Move(backupPath, currentExe, overwrite: true); } catch { }
+                }
+                throw;
+            }
+        }
+
+        internal static string BuildPowerShellUpdateEncodedCommand(
+            int pidToWait,
+            string sourcePath,
+            string targetPath,
+            string backupPath)
+        {
+            string b64Src = Convert.ToBase64String(Encoding.UTF8.GetBytes(sourcePath));
+            string b64Dst = Convert.ToBase64String(Encoding.UTF8.GetBytes(targetPath));
+            string b64Bak = Convert.ToBase64String(Encoding.UTF8.GetBytes(backupPath));
+
+            string script = $@"
+$pidToWait = {pidToWait}
+$src = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{b64Src}'))
+$dst = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{b64Dst}'))
+$bak = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{b64Bak}'))
+try {{ Wait-Process -Id $pidToWait -Timeout 10 -ErrorAction SilentlyContinue }} catch {{}}
+$moved = $false
+for ($i = 0; $i -lt 24; $i++) {{
+    try {{
+        if (Test-Path -LiteralPath $dst) {{ Move-Item -LiteralPath $dst -Destination $bak -Force -ErrorAction Stop }}
+        Move-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop
+        $moved = $true
+        break
+    }} catch {{
+        if ((Test-Path -LiteralPath $bak) -and (-not (Test-Path -LiteralPath $dst))) {{
+            try {{ Move-Item -LiteralPath $bak -Destination $dst -Force -ErrorAction SilentlyContinue }} catch {{}}
+        }}
+        Start-Sleep -Milliseconds 500
+    }}
+}}
+if (-not $moved -and -not (Test-Path -LiteralPath $dst) -and (Test-Path -LiteralPath $bak)) {{
+    try {{ Move-Item -LiteralPath $bak -Destination $dst -Force -ErrorAction SilentlyContinue }} catch {{}}
+}}
+if (Test-Path -LiteralPath $dst) {{
+    Start-Process -FilePath $dst -ArgumentList ""--wait-pid=$PID"" -WorkingDirectory (Split-Path -LiteralPath $dst)
+}}
+";
+            return Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+        }
+
         private static void ApplyUpdateAndRestart(string newFilePath, string currentExe, Action? onBeforeExit)
         {
             string backupPath = currentExe + ".bak";
+            int currentPid = Environment.ProcessId;
 
             try
             {
-                // 1. Remove old backup if present
-                try { if (File.Exists(backupPath)) File.Delete(backupPath); } catch { }
+                TryReplaceExecutableInPlace(newFilePath, currentExe, backupPath);
 
-                // 2. Rename running exe to backup (Windows NTFS allows renaming a running executable!)
-                File.Move(currentExe, backupPath, overwrite: true);
+                // Release single-instance mutex BEFORE launching updated instance so it never self-terminates.
+                InvokeOnBeforeExit(onBeforeExit);
 
-                // 3. Move newly downloaded update file into place as currentExe (instant, same volume, full Unicode support!)
-                File.Move(newFilePath, currentExe, overwrite: true);
-
-                // 4. Start the updated executable!
                 Process.Start(new ProcessStartInfo
                 {
                     FileName = currentExe,
+                    Arguments = $"--wait-pid={currentPid}",
                     UseShellExecute = true,
                     WorkingDirectory = Path.GetDirectoryName(currentExe)
                 });
 
-                try { onBeforeExit?.Invoke(); } catch { }
-
-                // 5. Exit immediately so the new instance runs clean
                 Environment.Exit(0);
             }
             catch (Exception ex)
             {
-                // Fallback: If direct move failed, use PowerShell with full Unicode support
+                // Fallback: out-of-process PowerShell retry (elevated if target directory denied write access).
                 try
                 {
-                    int pid = Environment.ProcessId;
-                    string psCmd = $"Start-Sleep -Seconds 1; Wait-Process -Id {pid} -Timeout 5 -ErrorAction SilentlyContinue; Move-Item -LiteralPath '{newFilePath}' -Destination '{currentExe}' -Force; Start-Process -FilePath '{currentExe}'";
-                    Process.Start(new ProcessStartInfo
+                    bool needsElevation = ex is UnauthorizedAccessException;
+                    string encodedCmd = BuildPowerShellUpdateEncodedCommand(currentPid, newFilePath, currentExe, backupPath);
+
+                    var psi = new ProcessStartInfo
                     {
                         FileName = "powershell.exe",
-                        Arguments = $"-NoProfile -NonInteractive -WindowStyle Hidden -Command \"{psCmd}\"",
-                        CreateNoWindow = true,
-                        UseShellExecute = false
-                    });
-                    try { onBeforeExit?.Invoke(); } catch { }
+                        Arguments = $"-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand {encodedCmd}",
+                        UseShellExecute = needsElevation,
+                        CreateNoWindow = !needsElevation,
+                        WindowStyle = ProcessWindowStyle.Hidden
+                    };
+                    if (needsElevation)
+                    {
+                        psi.Verb = "runas";
+                    }
+
+                    Process.Start(psi);
+                    InvokeOnBeforeExit(onBeforeExit);
                     Environment.Exit(0);
                 }
-                catch
+                catch (Exception fallbackEx)
                 {
-                    throw new IOException($"Не удалось применить обновление: {ex.Message}", ex);
+                    throw new IOException($"Не удалось применить обновление ({ex.Message}): {fallbackEx.Message}", ex);
                 }
             }
         }

@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -28,6 +29,38 @@ public partial class App : Application
         AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
     }
 
+    private static void WaitForParentProcessExitIfRequested(string[] args)
+    {
+        foreach (string arg in args)
+        {
+            if (arg.StartsWith("--wait-pid=", StringComparison.OrdinalIgnoreCase) &&
+                int.TryParse(arg.Substring("--wait-pid=".Length), out int pid) &&
+                pid > 0 && pid != Environment.ProcessId)
+            {
+                try
+                {
+                    using var proc = Process.GetProcessById(pid);
+                    proc.WaitForExit(6000);
+                }
+                catch { }
+                break;
+            }
+        }
+    }
+
+    public void ReleaseInstanceLockForRestart()
+    {
+        try { _activateEvent?.Dispose(); } catch { }
+        _activateEvent = null;
+
+        if (_instanceMutex != null)
+        {
+            try { _instanceMutex.ReleaseMutex(); } catch { }
+            try { _instanceMutex.Dispose(); } catch { }
+            _instanceMutex = null;
+        }
+    }
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -35,7 +68,27 @@ public partial class App : Application
         try { SetCurrentProcessExplicitAppUserModelID(AppPaths.AppUserModelId); } catch { }
         try { AppPaths.EnsureDirectories(); } catch { }
 
-        _instanceMutex = new Mutex(true, SingleInstanceMutexName, out bool createdNew);
+        bool waitPidRequested = e.Args.Any(a => a.StartsWith("--wait-pid=", StringComparison.OrdinalIgnoreCase));
+        if (waitPidRequested)
+        {
+            WaitForParentProcessExitIfRequested(e.Args);
+        }
+
+        bool createdNew = false;
+        int maxAttempts = waitPidRequested ? 8 : 1;
+        for (int attempt = 0; attempt < maxAttempts; attempt++)
+        {
+            _instanceMutex = new Mutex(true, SingleInstanceMutexName, out createdNew);
+            if (createdNew) break;
+
+            if (attempt + 1 < maxAttempts)
+            {
+                try { _instanceMutex.Dispose(); } catch { }
+                _instanceMutex = null;
+                Thread.Sleep(250);
+            }
+        }
+
         if (!createdNew)
         {
             // Another VibeDesk instance is already running — ask it to restore its window and exit cleanly (code 0).
@@ -45,6 +98,8 @@ public partial class App : Application
                 existingEvent.Set();
             }
             catch { }
+            try { _instanceMutex?.Dispose(); } catch { }
+            _instanceMutex = null;
             Shutdown(0);
             Environment.Exit(0);
             return;

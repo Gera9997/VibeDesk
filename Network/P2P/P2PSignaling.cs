@@ -105,7 +105,7 @@ namespace VibeDesk.Network.P2P
         private List<BrokerSlot> _slots = new();
 
         private readonly ConcurrentDictionary<string, Action<MqttApplicationMessageReceivedEventArgs>> _pendingResponses = new();
-        private readonly ConcurrentDictionary<string, (DateTime CreatedUtc, Task<PeerEndpointInfo?> ResponseTask)> _hostRequestCache = new();
+        private readonly ConcurrentDictionary<string, Lazy<(DateTime CreatedUtc, Task<PeerEndpointInfo?> ResponseTask)>> _hostRequestCache = new();
         private readonly Timer _watchdogTimer;
         private volatile bool _isDisposed;
 
@@ -694,9 +694,11 @@ namespace VibeDesk.Network.P2P
                 {
                     CleanupHostRequestCache();
                     string cacheKey = $"{hostId}|{clientInfo.RequestId}";
-                    var entry = _hostRequestCache.GetOrAdd(cacheKey, _ =>
-                        (DateTime.UtcNow, InvokeAndSignHostCallbackAsync(clientInfo)));
-                    hostInfo = await entry.ResponseTask;
+                    var lazyEntry = _hostRequestCache.GetOrAdd(cacheKey, _ =>
+                        new Lazy<(DateTime CreatedUtc, Task<PeerEndpointInfo?> ResponseTask)>(
+                            () => (DateTime.UtcNow, InvokeAndSignHostCallbackAsync(clientInfo)),
+                            LazyThreadSafetyMode.ExecutionAndPublication));
+                    hostInfo = await lazyEntry.Value.ResponseTask;
                 }
                 else
                 {
@@ -766,7 +768,7 @@ namespace VibeDesk.Network.P2P
             var cutoff = DateTime.UtcNow.AddSeconds(-30);
             foreach (var kv in _hostRequestCache)
             {
-                if (kv.Value.CreatedUtc < cutoff)
+                if (kv.Value.IsValueCreated && kv.Value.Value.CreatedUtc < cutoff)
                 {
                     _hostRequestCache.TryRemove(kv.Key, out _);
                 }

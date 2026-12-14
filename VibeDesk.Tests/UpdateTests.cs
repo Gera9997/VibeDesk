@@ -1,8 +1,10 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using VibeDesk.Update;
 
@@ -159,6 +161,72 @@ namespace VibeDesk.Tests
             {
                 try { Directory.Delete(testDir, true); } catch { }
             }
+        }
+
+        [TestMethod]
+        public async Task TestTryReplaceExecutableInPlaceRetriesTemporaryLockAndRollsBackOnFailure()
+        {
+            string testDir = Path.Combine(Path.GetTempPath(), "VibeDesk_TestUpdSwap_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(testDir);
+
+            try
+            {
+                string currentExe = Path.Combine(testDir, "VibeDesk.exe");
+                string backupExe = currentExe + ".bak";
+                string updateExe = Path.Combine(testDir, "VibeDesk_update.exe");
+                string missingUpdateExe = Path.Combine(testDir, "missing_update.exe");
+
+                byte[] oldBytes = new byte[] { 10, 20, 30, 40 };
+                byte[] newBytes = new byte[] { 99, 88, 77, 66, 55 };
+                await File.WriteAllBytesAsync(currentExe, oldBytes);
+
+                // 1. Missing update file -> must fail AND restore original currentExe via rollback
+                Assert.ThrowsException<FileNotFoundException>(() =>
+                    UpdateManager.TryReplaceExecutableInPlace(missingUpdateExe, currentExe, backupExe));
+                Assert.IsTrue(File.Exists(currentExe), "Rollback must restore original exe if replacement fails");
+                CollectionAssert.AreEqual(oldBytes, await File.ReadAllBytesAsync(currentExe));
+
+                // 2. Temporary exclusive AV-style lock on updateExe -> retry loop must succeed once released
+                await File.WriteAllBytesAsync(updateExe, newBytes);
+                using (var exclusiveLock = new FileStream(updateExe, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    var releaseTask = Task.Run(async () =>
+                    {
+                        await Task.Delay(450);
+                        exclusiveLock.Dispose();
+                    });
+
+                    UpdateManager.TryReplaceExecutableInPlace(updateExe, currentExe, backupExe);
+                    await releaseTask;
+                }
+
+                Assert.IsTrue(File.Exists(currentExe));
+                CollectionAssert.AreEqual(newBytes, await File.ReadAllBytesAsync(currentExe));
+                Assert.IsTrue(File.Exists(backupExe));
+                CollectionAssert.AreEqual(oldBytes, await File.ReadAllBytesAsync(backupExe));
+            }
+            finally
+            {
+                try { Directory.Delete(testDir, true); } catch { }
+            }
+        }
+
+        [TestMethod]
+        public void TestBuildPowerShellUpdateEncodedCommandHandlesSpecialPaths()
+        {
+            string src = @"C:\Пользователи\Gera's $Test\cache\VibeDesk_update.exe";
+            string dst = @"C:\Program Files (x86)\VibeDesk's App\VibeDesk.exe";
+            string bak = dst + ".bak";
+
+            string encoded = UpdateManager.BuildPowerShellUpdateEncodedCommand(43210, src, dst, bak);
+            string decodedScript = Encoding.Unicode.GetString(Convert.FromBase64String(encoded));
+
+            Assert.IsTrue(decodedScript.Contains("$pidToWait = 43210"));
+            Assert.IsTrue(decodedScript.Contains("Wait-Process -Id $pidToWait"));
+            Assert.IsTrue(decodedScript.Contains("--wait-pid=$PID"));
+            Assert.IsTrue(decodedScript.Contains(Convert.ToBase64String(Encoding.UTF8.GetBytes(src))));
+            Assert.IsTrue(decodedScript.Contains(Convert.ToBase64String(Encoding.UTF8.GetBytes(dst))));
+            Assert.IsTrue(decodedScript.Contains(Convert.ToBase64String(Encoding.UTF8.GetBytes(bak))));
         }
     }
 }

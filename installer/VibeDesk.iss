@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "2.0.5"
+  #define MyAppVersion "2.0.6"
 #endif
 #ifndef PublishDir
   #define PublishDir "..\publish"
@@ -47,6 +47,12 @@ Name: "firewall"; Description: "Разрешить VibeDesk в Брандмау�
 Source: "{#PublishDir}\VibeDesk.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PublishDir}\VibeWatchdog.exe"; DestDir: "{app}"; Flags: ignoreversion
 
+[InstallDelete]
+Type: files; Name: "{app}\VibeDesk.exe.bak"
+Type: files; Name: "{app}\VibeDesk.exe.old_bak"
+Type: files; Name: "{app}\VibeWatchdog.exe.old_bak"
+Type: files; Name: "{app}\VibeDesk_update.exe"
+
 [Icons]
 Name: "{group}\VibeDesk"; Filename: "{app}\VibeDesk.exe"; IconFilename: "{app}\VibeDesk.exe"; AppUserModelID: "Gera9997.VibeDesk"
 Name: "{group}\Удалить VibeDesk"; Filename: "{uninstallexe}"
@@ -71,14 +77,81 @@ Filename: "taskkill"; Parameters: "/F /IM VibeWatchdog.exe"; Flags: runhidden; R
 Filename: "taskkill"; Parameters: "/F /IM VibeDesk.exe"; Flags: runhidden; RunOnceId: "KillVibeDesk"
 
 [Code]
+function WaitAndMoveAside(const TargetPath: String): Boolean;
+var
+  BackupPath: String;
+  Attempt: Integer;
+  KillCode: Integer;
+begin
+  if not FileExists(TargetPath) then
+  begin
+    Result := True;
+    Exit;
+  end;
+
+  BackupPath := TargetPath + '.old_bak';
+  for Attempt := 1 to 40 do
+  begin
+    if FileExists(BackupPath) then
+      DeleteFile(BackupPath);
+
+    if RenameFile(TargetPath, BackupPath) then
+    begin
+      Result := True;
+      Exit;
+    end;
+
+    if (Attempt mod 8) = 0 then
+    begin
+      Exec('taskkill', '/F /T /IM VibeWatchdog.exe', '', SW_HIDE, ewWaitUntilTerminated, KillCode);
+      Exec('taskkill', '/F /T /IM VibeDesk.exe', '', SW_HIDE, ewWaitUntilTerminated, KillCode);
+    end;
+    Sleep(250);
+  end;
+
+  Result := False;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
+  AppExe, WatchdogExe: String;
 begin
-  Exec('taskkill', '/F /IM VibeWatchdog.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec('taskkill', '/F /IM VibeDesk.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(400);
+  Exec('taskkill', '/F /T /IM VibeWatchdog.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill', '/F /T /IM VibeDesk.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(500);
+
+  WatchdogExe := ExpandConstant('{app}\VibeWatchdog.exe');
+  AppExe := ExpandConstant('{app}\VibeDesk.exe');
+
+  if not WaitAndMoveAside(WatchdogExe) then
+  begin
+    Result := 'Не удалось освободить файл VibeWatchdog.exe перед обновлением. Закройте VibeDesk вручную и повторите попытку.';
+    Exit;
+  end;
+
+  if not WaitAndMoveAside(AppExe) then
+  begin
+    if FileExists(WatchdogExe + '.old_bak') and not FileExists(WatchdogExe) then
+      RenameFile(WatchdogExe + '.old_bak', WatchdogExe);
+    Result := 'Не удалось освободить файл VibeDesk.exe перед обновлением. Закройте VibeDesk вручную и повторите попытку.';
+    Exit;
+  end;
+
   Result := '';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  BakFile: String;
+begin
+  if CurStep = ssPostInstall then
+  begin
+    BakFile := ExpandConstant('{app}\VibeWatchdog.exe.old_bak');
+    if FileExists(BakFile) then DeleteFile(BakFile);
+    BakFile := ExpandConstant('{app}\VibeDesk.exe.old_bak');
+    if FileExists(BakFile) then DeleteFile(BakFile);
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
