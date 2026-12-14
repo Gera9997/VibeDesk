@@ -56,6 +56,8 @@ namespace VibeDesk.Network
 
         private readonly EventBasedNetListener _listener;
         private readonly NetManager _netServer;
+        private readonly StunPacketLayer _stunLayer;
+        private readonly ActiveStunTracker _stunTracker = new();
         private readonly HostRetransmitAndSender _retransmitSender = new();
         private ScreenCaptureManager? _captureManager;
         private AudioCaptureManager? _audioCapture;
@@ -119,20 +121,23 @@ namespace VibeDesk.Network
         public int MaxBitrateKbps { get => _maxBitrateKbps; set => _maxBitrateKbps = Math.Clamp(value, 500, 50000); }
 
         public NetManager RawNetManager => _netServer;
-        public IPEndPoint? DiscoveredStunEndPoint { get; private set; }
+        public IPEndPoint? DiscoveredStunEndPoint => _stunTracker.DiscoveredEndPoint;
+        public StunNatReport? LatestNatReport => _stunTracker.LatestReport;
 
         public async Task<IPEndPoint?> QueryStunOverActiveSocketAsync(int timeoutMs = 1500)
         {
-            DiscoveredStunEndPoint = null;
-            await VibeDesk.Network.P2P.StunResolver.SendStunQueriesViaNetManagerAsync(RawNetManager);
+            var report = await QueryStunReportOverActiveSocketAsync(timeoutMs, waitForMultiple: false);
+            return report.PrimaryEndPoint;
+        }
 
-            var sw = Stopwatch.StartNew();
-            while (DiscoveredStunEndPoint == null && sw.ElapsedMilliseconds < timeoutMs)
-            {
-                RawNetManager.PollEvents();
-                await Task.Delay(15);
-            }
-            return DiscoveredStunEndPoint;
+        public Task<StunNatReport> QueryStunReportOverActiveSocketAsync(int timeoutMs = 1500, bool waitForMultiple = false)
+        {
+            return _stunTracker.QueryAsync(RawNetManager, timeoutMs, waitForMultiple);
+        }
+
+        public StunNatReport? GetFreshStunReport(TimeSpan maxAge)
+        {
+            return _stunTracker.GetFreshReport(maxAge);
         }
 
         public VibeHost(
@@ -148,28 +153,26 @@ namespace VibeDesk.Network
             _rateLimiter = rateLimiter ?? new SecurityRateLimiter();
 
             _listener = new EventBasedNetListener();
-            _netServer = new NetManager(_listener)
+            _stunLayer = new StunPacketLayer(_stunTracker.HandleStunPacket);
+            _netServer = new NetManager(_listener, _stunLayer)
             {
                 AutoRecycle = true,
-                IPv6Enabled = false,
+                IPv6Enabled = true,
                 UnsyncedEvents = true,
                 DisconnectTimeout = 20000,
                 UnconnectedMessagesEnabled = true,
                 UpdateTime = 5
             };
 
-            _listener.NetworkReceiveUnconnectedEvent += (point, reader, messageType) =>
+            _listener.NetworkReceiveUnconnectedEvent += (rawPoint, reader, messageType) =>
             {
                 try
                 {
+                    var point = StunResolver.NormalizeEndPoint(rawPoint);
+
                     if (point.Port == 19302 || point.Port == 3478)
                     {
-                        // Strict 12-byte STUN TransactionId verification
-                        var ep = StunResolver.ParseResponse(reader.GetRemainingBytes());
-                        if (ep != null)
-                        {
-                            DiscoveredStunEndPoint = ep;
-                        }
+                        _stunTracker.HandleStunPacket(point, reader.GetRemainingBytes());
                         return;
                     }
 
@@ -228,19 +231,20 @@ namespace VibeDesk.Network
 
             _listener.ConnectionRequestEvent += request =>
             {
-                OnStatusChanged?.Invoke($"[Хост] Входящий запрос на сеанс от {request.RemoteEndPoint}...");
+                var remoteEp = StunResolver.NormalizeEndPoint(request.RemoteEndPoint);
+                OnStatusChanged?.Invoke($"[Хост] Входящий запрос на сеанс от {remoteEp}...");
 
                 // Anti-hijacking: NEVER drop an active or handshaking session by matching IP!
                 if (_connectedPeer != null &&
                     (_connectedPeer.ConnectionState == ConnectionState.Connected || _sessionState != HostSessionState.Disconnected))
                 {
                     request.Reject();
-                    OnStatusChanged?.Invoke($"[Хост] ⚠️ Запрос отклонён: активен защищённый сеанс ({_connectedPeer.Address})");
+                    OnStatusChanged?.Invoke($"[Хост] ⚠️ Запрос отклонён: активен защищённый сеанс ({StunResolver.NormalizeAddress(_connectedPeer.Address)})");
                     return;
                 }
 
                 request.AcceptIfKey(ConnectionKey);
-                OnStatusChanged?.Invoke($"[Хост] Начато криптографическое рукопожатие с {request.RemoteEndPoint}");
+                OnStatusChanged?.Invoke($"[Хост] Начато криптографическое рукопожатие с {remoteEp}");
             };
 
             _listener.PeerConnectedEvent += peer =>
@@ -251,7 +255,7 @@ namespace VibeDesk.Network
                 _lastClientAckedFrameId = 0;
                 _lastSentFrameId = 0;
                 _lastFrameSentTicks = 0;
-                OnStatusChanged?.Invoke($"🔐 Ожидание X25519 рукопожатия от {peer.Address}:{peer.Port}...");
+                OnStatusChanged?.Invoke($"🔐 Ожидание X25519 рукопожатия от {StunResolver.NormalizeAddress(peer.Address)}:{peer.Port}...");
             };
 
             _listener.PeerDisconnectedEvent += (peer, info) =>
@@ -341,16 +345,29 @@ namespace VibeDesk.Network
             bool bound = false;
             if (!string.IsNullOrEmpty(bindIp) && IPAddress.TryParse(bindIp, out var localAddr) && !IPAddress.IsLoopback(localAddr))
             {
+                _netServer.IPv6Enabled = false;
                 bound = _netServer.Start(localAddr, IPAddress.IPv6None, Port);
             }
 
-            if (!bound && !_netServer.Start(Port))
+            if (!bound)
+            {
+                _netServer.IPv6Enabled = true;
+                bound = _netServer.Start(IPAddress.Any, IPAddress.IPv6Any, Port);
+            }
+
+            if (!bound)
+            {
+                _netServer.IPv6Enabled = false;
+                bound = _netServer.Start(Port);
+            }
+
+            if (!bound)
             {
                 OnStatusChanged?.Invoke($"Не удалось запустить сервер на порту {Port}");
                 return false;
             }
 
-            ConfigureSocketBuffers(_netServer);
+            StunResolver.ApplySocketOptions(_netServer, InterfaceIndex);
 
             // Enable 1ms multimedia timer resolution on Windows for precise 25-120 FPS
             try { Win32.timeBeginPeriod(1); } catch { }
@@ -459,13 +476,12 @@ namespace VibeDesk.Network
                     lastTokenTicks = tokenNow;
                     tokenBucket = Math.Min(maxBurst, tokenBucket + (elapsedSec * maxBytesPerSec));
 
-                    // NAT Keepalive: каждые 10 секунд отправляем STUN-запрос через активный сокет,
+                    // NAT Keepalive: каждые 15 секунд отправляем STUN-запрос через активный сокет,
                     // чтобы роутер держал внешний UDP-порт открытым и обновлялся DiscoveredStunEndPoint.
-                    // Используем отдельный Stopwatch, т.к. fpsStopwatch сбрасывается каждую секунду!
-                    if (_connectedPeer == null && keepaliveSw.ElapsedMilliseconds >= 10_000)
+                    if (_connectedPeer == null && keepaliveSw.ElapsedMilliseconds >= 15_000)
                     {
                         keepaliveSw.Restart();
-                        _ = VibeDesk.Network.P2P.StunResolver.SendStunQueriesViaNetManagerAsync(_netServer);
+                        _ = StunResolver.SendStunQueriesViaNetManagerAsync(_netServer, _netServer.IPv6Enabled);
                     }
 
                     var peer = _connectedPeer;
@@ -1123,29 +1139,13 @@ namespace VibeDesk.Network
             OnClientConnected?.Invoke(peer);
         }
 
-        private void ConfigureSocketBuffers(NetManager netManager)
+        public void UpdateInterfaceIndex(int ifIndex)
         {
-            try
+            InterfaceIndex = ifIndex;
+            if (_netServer.IsRunning)
             {
-                var field = typeof(NetManager).GetField("_udpSocketv4", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-                if (field?.GetValue(netManager) is Socket socket)
-                {
-                    socket.SendBufferSize = ProtocolConstants.SocketBufferSize;
-                    socket.ReceiveBufferSize = ProtocolConstants.SocketBufferSize;
-
-                    // Bind socket directly to the physical network adapter index to bypass VPN default routes
-                    if (InterfaceIndex > 0 && socket.AddressFamily == AddressFamily.InterNetwork)
-                    {
-                        try
-                        {
-                            int netOrder = IPAddress.HostToNetworkOrder(InterfaceIndex);
-                            socket.SetSocketOption(SocketOptionLevel.IP, (SocketOptionName)31, netOrder);
-                        }
-                        catch { }
-                    }
-                }
+                StunResolver.ApplySocketOptions(_netServer, ifIndex);
             }
-            catch { }
         }
 
         private void HandleInputEvent(NetDataReader reader)
@@ -1219,30 +1219,12 @@ namespace VibeDesk.Network
             }
         }
 
-        public void PunchNat(IPEndPoint target)
+        public void PunchNat(IPEndPoint target, int portStep = 0)
         {
             if (!_netServer.IsRunning) return;
 
-            try
-            {
-                byte[] punch = PacketBuilder.CreatePunch(DeviceId);
-                _netServer.SendUnconnectedMessage(punch, target);
-
-                // Дополнительно пробиваем соседние порты (от -3 до +3) на случай сдвига порта мобильным NAT/CGNAT
-                if (target.Port > 1024 && target.Port < 65530)
-                {
-                    for (int delta = -3; delta <= 3; delta++)
-                    {
-                        if (delta == 0) continue;
-                        int p = target.Port + delta;
-                        if (p > 1024 && p < 65535)
-                        {
-                            _netServer.SendUnconnectedMessage(punch, new IPEndPoint(target.Address, p));
-                        }
-                    }
-                }
-            }
-            catch { }
+            byte[] punch = PacketBuilder.CreatePunch(DeviceId);
+            StunResolver.SendPunchBurst(_netServer, target, punch, portStep, radius: 3);
         }
 
         public void SendClipboard(string text)

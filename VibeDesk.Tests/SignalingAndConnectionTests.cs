@@ -1,11 +1,15 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Net;
+using System.Net.Sockets;
 using System.Threading.Tasks;
+using LiteNetLib;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using VibeDesk.Network;
 using VibeDesk.Network.P2P;
 using VibeDesk.Network.Protocol;
+using VibeDesk.Security;
 
 namespace VibeDesk.Tests
 {
@@ -383,6 +387,193 @@ namespace VibeDesk.Tests
             int ackLen = ackPacket[1];
             string parsedAckId = System.Text.Encoding.UTF8.GetString(ackPacket, 2, ackLen);
             Assert.AreEqual(testId, parsedAckId);
+        }
+
+        [TestMethod]
+        public void TestStunIpv6ParsingAndSymmetricNatAnalysis()
+        {
+            byte[] req = StunResolver.CreateBindingRequest();
+            IPAddress expectedV6 = IPAddress.Parse("2001:db8::42");
+            int expectedPort = 41234;
+            byte[] addrBytes = expectedV6.GetAddressBytes();
+
+            byte[] resp = new byte[44];
+            resp[0] = 0x01; resp[1] = 0x01; // Binding Success Response
+            resp[2] = 0x00; resp[3] = 0x18; // Payload length = 24
+            resp[4] = 0x21; resp[5] = 0x12; resp[6] = 0xA4; resp[7] = 0x42; // Magic Cookie
+            Buffer.BlockCopy(req, 8, resp, 8, 12); // Transaction ID
+
+            resp[20] = 0x00; resp[21] = 0x20; // XOR-MAPPED-ADDRESS
+            resp[22] = 0x00; resp[23] = 0x14; // Attr len = 20
+            resp[24] = 0x00; resp[25] = 0x02; // Family = IPv6
+            ushort portXor = (ushort)(expectedPort ^ 0x2112);
+            resp[26] = (byte)(portXor >> 8);
+            resp[27] = (byte)(portXor & 0xFF);
+            for (int i = 0; i < 16; i++)
+            {
+                resp[28 + i] = (byte)(addrBytes[i] ^ resp[4 + i]);
+            }
+
+            var parsedV6 = StunResolver.ParseResponse(resp, req.AsSpan(8, 12));
+            Assert.IsNotNull(parsedV6, "IPv6 STUN XOR-MAPPED-ADDRESS should parse cleanly");
+            Assert.AreEqual(expectedV6, parsedV6.Address);
+            Assert.AreEqual(expectedPort, parsedV6.Port);
+
+            // Verify Symmetric NAT step analysis + port prediction
+            var obs = new List<StunObservation>
+            {
+                new(new IPEndPoint(IPAddress.Parse("162.159.207.0"), 3478), new IPEndPoint(IPAddress.Parse("198.51.100.10"), 50000), DateTime.UtcNow),
+                new(new IPEndPoint(IPAddress.Parse("142.250.150.127"), 19302), new IPEndPoint(IPAddress.Parse("198.51.100.10"), 50002), DateTime.UtcNow.AddMilliseconds(20)),
+                new(new IPEndPoint(IPAddress.Parse("2606:4700:4700::1111"), 3478), new IPEndPoint(expectedV6, expectedPort), DateTime.UtcNow.AddMilliseconds(30))
+            };
+
+            var report = StunResolver.AnalyzeObservations(obs);
+            Assert.IsTrue(report.IsSymmetric);
+            Assert.AreEqual(2, report.PortStep);
+            Assert.AreEqual(50000, report.Ipv4EndPoint?.Port);
+            Assert.AreEqual(expectedPort, report.Ipv6EndPoint?.Port);
+            CollectionAssert.Contains(report.PredictedPorts.ToList(), 50004);
+
+            var fan = StunResolver.BuildPredictedPortTargets(50000, report.PortStep, radius: 2);
+            CollectionAssert.Contains(fan.ToList(), 50004);
+            CollectionAssert.Contains(fan.ToList(), 50001);
+            CollectionAssert.Contains(fan.ToList(), 49999);
+        }
+
+        [TestMethod]
+        public async Task TestStunPacketLayerInterceptsRawStunOverLiveNetManager()
+        {
+            using var fakeStunServer = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            int stunPort = ((IPEndPoint)fakeStunServer.Client.LocalEndPoint!).Port;
+
+            byte[]? capturedRequest = null;
+            var serverTask = Task.Run(async () =>
+            {
+                var recv = await fakeStunServer.ReceiveAsync();
+                capturedRequest = recv.Buffer;
+
+                byte[] resp = new byte[32];
+                resp[0] = 0x01; resp[1] = 0x01;
+                resp[2] = 0x00; resp[3] = 0x0C;
+                resp[4] = 0x21; resp[5] = 0x12; resp[6] = 0xA4; resp[7] = 0x42;
+                Buffer.BlockCopy(recv.Buffer, 8, resp, 8, 12);
+                resp[20] = 0x00; resp[21] = 0x20;
+                resp[22] = 0x00; resp[23] = 0x08;
+                resp[24] = 0x00; resp[25] = 0x01;
+                ushort portXor = 54321 ^ 0x2112;
+                resp[26] = (byte)(portXor >> 8);
+                resp[27] = (byte)(portXor & 0xFF);
+                resp[28] = (byte)(198 ^ 0x21);
+                resp[29] = (byte)(51 ^ 0x12);
+                resp[30] = (byte)(100 ^ 0xA4);
+                resp[31] = (byte)(77 ^ 0x42);
+
+                await fakeStunServer.SendAsync(resp, resp.Length, recv.RemoteEndPoint);
+            });
+
+            var tracker = new ActiveStunTracker();
+            var listener = new EventBasedNetListener();
+            int unconnectedEvents = 0;
+            listener.NetworkReceiveUnconnectedEvent += (_, _, _) => unconnectedEvents++;
+
+            var net = new NetManager(listener, new StunPacketLayer(tracker.HandleStunPacket))
+            {
+                UnconnectedMessagesEnabled = true,
+                IPv6Enabled = false
+            };
+
+            Assert.IsTrue(net.Start(IPAddress.Loopback, IPAddress.IPv6None, 0));
+            try
+            {
+                byte[] stunReq = StunResolver.CreateBindingRequest();
+                net.SendUnconnectedMessage(stunReq, new IPEndPoint(IPAddress.Loopback, stunPort));
+
+                for (int i = 0; i < 60 && tracker.LatestReport == null; i++)
+                {
+                    net.PollEvents();
+                    await Task.Delay(15);
+                }
+
+                await serverTask;
+            }
+            finally
+            {
+                net.Stop();
+            }
+
+            Assert.IsNotNull(capturedRequest, "Fake STUN server should receive raw STUN packet");
+            Assert.AreEqual(20, capturedRequest.Length, "StunPacketLayer must strip LiteNetLib 0x09 prefix");
+            Assert.AreEqual(0x00, capturedRequest[0]);
+            Assert.AreEqual(0x01, capturedRequest[1]);
+
+            Assert.IsNotNull(tracker.LatestReport?.Ipv4EndPoint, "ActiveStunTracker should capture STUN response from live socket");
+            Assert.AreEqual("198.51.100.77", tracker.LatestReport!.Ipv4EndPoint!.Address.ToString());
+            Assert.AreEqual(54321, tracker.LatestReport.Ipv4EndPoint.Port);
+            Assert.AreEqual(0, unconnectedEvents, "Raw STUN response must be suppressed from LiteNetLib unconnected handler");
+        }
+
+        [TestMethod]
+        public void TestSignalingBackwardsCompatibleSigningAndExtendedFields()
+        {
+            var identity = DeviceIdentity.GenerateNew();
+
+            var legacyInfo = new PeerEndpointInfo
+            {
+                PublicIp = "203.0.113.5",
+                PublicPort = 15890,
+                PhysicalPublicIp = "203.0.113.5",
+                PhysicalPublicPort = 15890,
+                LocalIp = "192.168.1.50",
+                LocalPort = 15890
+            };
+            P2PSignaling.SignEndpointInfo(legacyInfo, identity);
+            Assert.IsTrue(P2PSignaling.VerifyEndpointInfo(legacyInfo, identity.VibeId));
+
+            // Extended v2.0.5 fields (IPv6 + Symmetric NAT step) must sign & detect tampering cleanly
+            var extendedInfo = new PeerEndpointInfo
+            {
+                PublicIp = "203.0.113.5",
+                PublicPort = 15890,
+                PhysicalPublicIp = "203.0.113.5",
+                PhysicalPublicPort = 40000,
+                LocalIp = "192.168.1.50",
+                LocalPort = 15890,
+                Ipv6Ip = "2001:db8::99",
+                Ipv6Port = 15890,
+                NatIsSymmetric = true,
+                NatPortStep = 4
+            };
+            P2PSignaling.SignEndpointInfo(extendedInfo, identity);
+            Assert.IsTrue(P2PSignaling.VerifyEndpointInfo(extendedInfo, identity.VibeId));
+
+            extendedInfo.NatPortStep = 8; // Tampered symmetric NAT step must fail Ed25519 verification
+            Assert.IsFalse(P2PSignaling.VerifyEndpointInfo(extendedInfo, identity.VibeId));
+        }
+
+        [TestMethod]
+        public async Task TestClientConnectParallelRaceConnectsWinnerOverDeadCandidates()
+        {
+            int testPort = 15905;
+            using var host = new VibeHost(testPort);
+            host.DeviceId = "RACEHOST1";
+            host.AuthorizationHandler = _ => Task.FromResult(new HostAuthDecision { Approved = true });
+            Assert.IsTrue(host.Start(targetFps: 30, jpegQuality: 50, scale: 0.5f));
+
+            using var client = new VibeClient();
+            Assert.IsTrue(client.Start(0));
+
+            var targets = new List<IPEndPoint>
+            {
+                new(IPAddress.Loopback, 15991),                // Dead local port
+                new(IPAddress.Parse("2001:db8::1"), 15992),    // Unreachable IPv6 documentation IP
+                new(IPAddress.Loopback, testPort)              // Live host
+            };
+
+            bool connected = await client.ConnectParallelAsync(targets, timeoutMs: 4500);
+            Assert.IsTrue(connected, "ConnectParallelAsync should win on the live host despite dead/IPv6 candidates");
+            Assert.IsTrue(await client.WaitForHandshakeAsync(4000), "X25519 handshake should complete on winning race peer");
+            var auth = await client.AuthenticateAsync(AuthMode.Interactive, null, 4000);
+            Assert.AreEqual(AuthStatus.Approved, auth.Status);
         }
     }
 }

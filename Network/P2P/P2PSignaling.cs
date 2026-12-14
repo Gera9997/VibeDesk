@@ -27,6 +27,10 @@ namespace VibeDesk.Network.P2P
         public int PhysicalPublicPort { get; set; }
         public string LocalIp { get; set; } = string.Empty;
         public int LocalPort { get; set; }
+        public string Ipv6Ip { get; set; } = string.Empty;
+        public int Ipv6Port { get; set; }
+        public bool NatIsSymmetric { get; set; }
+        public int NatPortStep { get; set; }
 
         // Cryptographic authentication fields for MQTT signaling
         public string IdentityPublicKeyBase64 { get; set; } = string.Empty;
@@ -61,6 +65,9 @@ namespace VibeDesk.Network.P2P
             public long Generation;
             public int ReconnectScheduled;
             public DateTime LastConnectAttemptUtc = DateTime.MinValue;
+            public DateTime ConnectedAtUtc = DateTime.MinValue;
+            public DateTime NextAllowedConnectUtc = DateTime.MinValue;
+            public int RapidDisconnectCount;
 
             public bool IsConnected => Client != null && Client.IsConnected;
 
@@ -172,7 +179,12 @@ namespace VibeDesk.Network.P2P
 
         public static string BuildCanonicalPayload(PeerEndpointInfo info)
         {
-            return $"{DeviceIdentity.NormalizeVibeId(info.DeviceId)}|{info.RequestId}|{info.IsProbe}|{info.PublicIp}|{info.PublicPort}|{info.PhysicalPublicIp}|{info.PhysicalPublicPort}|{info.LocalIp}|{info.LocalPort}|{info.TimestampUnix}|{info.Nonce}";
+            string basePayload = $"{DeviceIdentity.NormalizeVibeId(info.DeviceId)}|{info.RequestId}|{info.IsProbe}|{info.PublicIp}|{info.PublicPort}|{info.PhysicalPublicIp}|{info.PhysicalPublicPort}|{info.LocalIp}|{info.LocalPort}|{info.TimestampUnix}|{info.Nonce}";
+            if (string.IsNullOrEmpty(info.Ipv6Ip) && info.Ipv6Port == 0 && !info.NatIsSymmetric && info.NatPortStep == 0)
+            {
+                return basePayload;
+            }
+            return $"{basePayload}|{info.Ipv6Ip}|{info.Ipv6Port}|{info.NatIsSymmetric}|{info.NatPortStep}";
         }
 
         public static void SignEndpointInfo(PeerEndpointInfo info, DeviceIdentity identity)
@@ -279,6 +291,27 @@ namespace VibeDesk.Network.P2P
             return anySuccess;
         }
 
+        public async Task RefreshConnectionsOnNetworkChangeAsync()
+        {
+            if (_isDisposed) return;
+
+            var slots = GetSlotsSnapshot();
+            string? hostTopic = string.IsNullOrEmpty(_registeredHostId) ? null : $"vibedesk/session/{_registeredHostId}/req";
+
+            foreach (var slot in slots)
+            {
+                slot.RapidDisconnectCount = 0;
+                slot.NextAllowedConnectUtc = DateTime.MinValue;
+                DisposeSlotClient(slot);
+            }
+
+            if (!string.IsNullOrEmpty(hostTopic))
+            {
+                var tasks = slots.Select(s => EnsureSlotConnectedAsync(s, hostTopic, force: true)).ToList();
+                await WaitForAtLeastOneAsync(tasks, graceMsAfterFirst: 1500);
+            }
+        }
+
         private async Task WatchdogTickAsync()
         {
             if (_isDisposed || string.IsNullOrEmpty(_registeredHostId)) return;
@@ -351,7 +384,7 @@ namespace VibeDesk.Network.P2P
                     }
                 }
 
-                if (!force && (DateTime.UtcNow - slot.LastConnectAttemptUtc) < TimeSpan.FromSeconds(3))
+                if (!force && (DateTime.UtcNow < slot.NextAllowedConnectUtc || (DateTime.UtcNow - slot.LastConnectAttemptUtc) < TimeSpan.FromSeconds(3)))
                 {
                     return false;
                 }
@@ -376,7 +409,7 @@ namespace VibeDesk.Network.P2P
                             var builder = new MqttClientOptionsBuilder()
                                 .WithProtocolVersion(MqttProtocolVersion.V311)
                                 .WithClientId($"VibeDesk_{Guid.NewGuid():N}")
-                                .WithKeepAlivePeriod(TimeSpan.FromSeconds(25))
+                                .WithKeepAlivePeriod(TimeSpan.FromSeconds(15))
                                 .WithCleanSession(true)
                                 .WithTimeout(TimeSpan.FromSeconds(attemptTimeoutSec));
 
@@ -410,8 +443,23 @@ namespace VibeDesk.Network.P2P
                                 slot.SubscribedHostTopic = null;
                                 if (committed)
                                 {
-                                    OnLog?.Invoke($"Соединение с брокером {endpoint.Host} ({e.Reason}) разорвано. Переподключение...");
-                                    ScheduleSlotReconnect(slot);
+                                    bool rapid = (DateTime.UtcNow - slot.ConnectedAtUtc).TotalSeconds < 60;
+                                    int count = rapid ? ++slot.RapidDisconnectCount : (slot.RapidDisconnectCount = 0);
+                                    int backoffSec = count switch
+                                    {
+                                        <= 1 => 2,
+                                        2 => 6,
+                                        3 => 15,
+                                        _ => 30
+                                    };
+                                    slot.NextAllowedConnectUtc = DateTime.UtcNow.AddSeconds(backoffSec);
+
+                                    // Suppress repetitive log spam when other broker slots remain connected
+                                    if (count <= 2 || !IsConnected)
+                                    {
+                                        OnLog?.Invoke($"Соединение с брокером {endpoint.Host} ({e.Reason}) разорвано. Переподключение...");
+                                    }
+                                    ScheduleSlotReconnect(slot, backoffSec * 1000);
                                 }
                                 return Task.CompletedTask;
                             };
@@ -434,6 +482,7 @@ namespace VibeDesk.Network.P2P
                             slot.Client = client;
                             slot.SubscribedHostTopic = hostTopic;
                             slot.ActiveEndpointLabel = label;
+                            slot.ConnectedAtUtc = DateTime.UtcNow;
                             committed = true;
 
                             string modeLabel = endpoint.Transport switch
@@ -442,10 +491,13 @@ namespace VibeDesk.Network.P2P
                                 BrokerTransport.WebSocketTls => "WSS",
                                 _ => "TCP"
                             };
-                            OnLog?.Invoke($"Подключено к брокеру сигналов ({modeLabel}): {label}");
-                            if (!string.IsNullOrEmpty(hostTopic) && !string.IsNullOrEmpty(_registeredHostId))
+                            if (slot.RapidDisconnectCount <= 2 || !GetSlotsSnapshot().Any(s => !ReferenceEquals(s, slot) && s.IsConnected))
                             {
-                                OnLog?.Invoke($"Vibe ID зарегистрирован в глобальной сети ({endpoint.Host}): {DeviceIdentity.FormatVibeId(_registeredHostId)}");
+                                OnLog?.Invoke($"Подключено к брокеру сигналов ({modeLabel}): {label}");
+                                if (!string.IsNullOrEmpty(hostTopic) && !string.IsNullOrEmpty(_registeredHostId))
+                                {
+                                    OnLog?.Invoke($"Vibe ID зарегистрирован в глобальной сети ({endpoint.Host}): {DeviceIdentity.FormatVibeId(_registeredHostId)}");
+                                }
                             }
                             return true;
                         }
@@ -509,7 +561,7 @@ namespace VibeDesk.Network.P2P
             return list;
         }
 
-        private void ScheduleSlotReconnect(BrokerSlot slot)
+        private void ScheduleSlotReconnect(BrokerSlot slot, int delayMs = 2000)
         {
             if (_isDisposed || string.IsNullOrEmpty(_registeredHostId)) return;
             if (Interlocked.CompareExchange(ref slot.ReconnectScheduled, 1, 0) != 0) return;
@@ -518,7 +570,7 @@ namespace VibeDesk.Network.P2P
             {
                 try
                 {
-                    await Task.Delay(2000);
+                    await Task.Delay(Math.Max(500, delayMs));
                     if (_isDisposed || string.IsNullOrEmpty(_registeredHostId)) return;
                     string topicReq = $"vibedesk/session/{_registeredHostId}/req";
                     await EnsureSlotConnectedAsync(slot, topicReq, force: false);
