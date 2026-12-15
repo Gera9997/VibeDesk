@@ -31,6 +31,7 @@ namespace VibeDesk.Network.P2P
         public int Ipv6Port { get; set; }
         public bool NatIsSymmetric { get; set; }
         public int NatPortStep { get; set; }
+        public bool ReverseConnect { get; set; } = false;
 
         // Cryptographic authentication fields for MQTT signaling
         public string IdentityPublicKeyBase64 { get; set; } = string.Empty;
@@ -180,11 +181,12 @@ namespace VibeDesk.Network.P2P
         public static string BuildCanonicalPayload(PeerEndpointInfo info)
         {
             string basePayload = $"{DeviceIdentity.NormalizeVibeId(info.DeviceId)}|{info.RequestId}|{info.IsProbe}|{info.PublicIp}|{info.PublicPort}|{info.PhysicalPublicIp}|{info.PhysicalPublicPort}|{info.LocalIp}|{info.LocalPort}|{info.TimestampUnix}|{info.Nonce}";
-            if (string.IsNullOrEmpty(info.Ipv6Ip) && info.Ipv6Port == 0 && !info.NatIsSymmetric && info.NatPortStep == 0)
+            if (!info.ReverseConnect && string.IsNullOrEmpty(info.Ipv6Ip) && info.Ipv6Port == 0 && !info.NatIsSymmetric && info.NatPortStep == 0)
             {
                 return basePayload;
             }
-            return $"{basePayload}|{info.Ipv6Ip}|{info.Ipv6Port}|{info.NatIsSymmetric}|{info.NatPortStep}";
+            string extended = $"{basePayload}|{info.Ipv6Ip}|{info.Ipv6Port}|{info.NatIsSymmetric}|{info.NatPortStep}";
+            return info.ReverseConnect ? $"{extended}|rev" : extended;
         }
 
         public static void SignEndpointInfo(PeerEndpointInfo info, DeviceIdentity identity)

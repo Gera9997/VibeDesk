@@ -59,6 +59,7 @@ namespace VibeDesk.Network
         private readonly StunPacketLayer _stunLayer;
         private readonly ActiveStunTracker _stunTracker = new();
         private readonly HostRetransmitAndSender _retransmitSender = new();
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<NetPeer, byte> _reversePeers = new();
         private ScreenCaptureManager? _captureManager;
         private AudioCaptureManager? _audioCapture;
         private volatile bool _isAudioStreamingEnabled = true;
@@ -249,6 +250,25 @@ namespace VibeDesk.Network
 
             _listener.PeerConnectedEvent += peer =>
             {
+                if (_connectedPeer != null &&
+                    (_connectedPeer.ConnectionState == ConnectionState.Connected || _sessionState != HostSessionState.Disconnected) &&
+                    !ReferenceEquals(_connectedPeer, peer))
+                {
+                    _reversePeers.TryRemove(peer, out _);
+                    try { _netServer.DisconnectPeerForce(peer); } catch { }
+                    return;
+                }
+
+                _reversePeers.TryRemove(peer, out _);
+                foreach (var other in _reversePeers.Keys)
+                {
+                    if (!ReferenceEquals(other, peer))
+                    {
+                        try { _netServer.DisconnectPeerForce(other); } catch { }
+                    }
+                }
+                _reversePeers.Clear();
+
                 ResetSessionCryptoState();
                 _connectedPeer = peer;
                 _sessionState = HostSessionState.AwaitingHello;
@@ -260,6 +280,7 @@ namespace VibeDesk.Network
 
             _listener.PeerDisconnectedEvent += (peer, info) =>
             {
+                _reversePeers.TryRemove(peer, out _);
                 if (_connectedPeer == peer)
                 {
                     bool wasAuthenticated = _sessionState == HostSessionState.Authenticated;
@@ -297,6 +318,7 @@ namespace VibeDesk.Network
 
         public void ForceDisconnectClient()
         {
+            ClearReverseConnectPeers();
             var peer = _connectedPeer;
             if (peer != null)
             {
@@ -1217,6 +1239,48 @@ namespace VibeDesk.Network
                     }
                     break;
             }
+        }
+
+        /// <summary>
+        /// Initiates a reverse LiteNetLib connection from this host socket toward a waiting client
+        /// when asymmetric NAT or firewalls block the client's outgoing connection requests.
+        /// </summary>
+        public NetPeer? InitiateReverseConnect(IPEndPoint target)
+        {
+            if (!_netServer.IsRunning || HasClient || _sessionState != HostSessionState.Disconnected) return null;
+            if (target.AddressFamily == AddressFamily.InterNetworkV6 && !_netServer.IPv6Enabled) return null;
+
+            var norm = StunResolver.NormalizeEndPoint(target);
+            if (norm.Port <= 0 || norm.Port > 65535) return null;
+
+            try
+            {
+                var peer = _netServer.Connect(norm, ConnectionKey);
+                if (peer != null)
+                {
+                    _reversePeers[peer] = 1;
+                }
+                return peer;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Disconnects any unfinished reverse connection attempts without disturbing an active session.
+        /// </summary>
+        public void ClearReverseConnectPeers()
+        {
+            foreach (var p in _reversePeers.Keys)
+            {
+                if (!ReferenceEquals(p, _connectedPeer))
+                {
+                    try { _netServer.DisconnectPeerForce(p); } catch { }
+                }
+            }
+            _reversePeers.Clear();
         }
 
         /// <summary>

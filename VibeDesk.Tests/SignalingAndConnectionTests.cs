@@ -667,5 +667,60 @@ namespace VibeDesk.Tests
                 net.Stop();
             }
         }
+
+        [TestMethod]
+        public void TestReverseConnectFlagSignedAndPreservesLegacyCanonicalPayload()
+        {
+            var identity = DeviceIdentity.GenerateNew();
+            var legacy = new PeerEndpointInfo
+            {
+                DeviceId = identity.VibeId,
+                RequestId = "REQ1",
+                PublicIp = "203.0.113.5",
+                PublicPort = 15891,
+                PhysicalPublicIp = "203.0.113.5",
+                PhysicalPublicPort = 15891,
+                LocalIp = "192.168.1.10",
+                LocalPort = 15891,
+                ReverseConnect = false
+            };
+            string legacyPayload = P2PSignaling.BuildCanonicalPayload(legacy);
+            Assert.IsFalse(legacyPayload.EndsWith("|rev"), "Legacy payload must remain identical when ReverseConnect is false");
+
+            legacy.ReverseConnect = true;
+            P2PSignaling.SignEndpointInfo(legacy, identity);
+            Assert.IsTrue(P2PSignaling.VerifyEndpointInfo(legacy, identity.VibeId), "Signed ReverseConnect request must verify");
+
+            legacy.ReverseConnect = false;
+            Assert.IsFalse(P2PSignaling.VerifyEndpointInfo(legacy, identity.VibeId), "Tampering ReverseConnect flag must fail signature check");
+        }
+
+        [TestMethod]
+        public async Task TestHostReverseConnectEstablishesFullEncryptedSessionToListeningClient()
+        {
+            int hostPort = 15915;
+            int clientPort = 15916;
+            using var host = new VibeHost(hostPort);
+            host.AuthorizationHandler = _ => Task.FromResult(new HostAuthDecision { Approved = true });
+            Assert.IsTrue(host.Start(targetFps: 30, jpegQuality: 50, scale: 0.5f));
+
+            using var client = new VibeClient();
+            client.ExpectedHostVibeId = host.Identity.VibeId;
+            client.AllowReverseConnect = true;
+            Assert.IsTrue(client.Start(clientPort));
+
+            // Client does NOT call Connect() toward host — only awaits reverse connection via ConnectParallelAsync against a dead target
+            var raceTask = client.ConnectParallelAsync(new[] { new IPEndPoint(IPAddress.Loopback, 15998) }, timeoutMs: 4500);
+
+            await Task.Delay(80);
+            var revPeer = host.InitiateReverseConnect(new IPEndPoint(IPAddress.Loopback, clientPort));
+            Assert.IsNotNull(revPeer, "Host should initiate reverse UDP connection");
+
+            bool connected = await raceTask;
+            Assert.IsTrue(connected, "Client must accept host reverse connection while racing dead targets");
+            Assert.IsTrue(await client.WaitForHandshakeAsync(4000), "X25519 + Ed25519 handshake should succeed over reverse connection");
+            var auth = await client.AuthenticateAsync(AuthMode.Interactive, null, 4000);
+            Assert.AreEqual(AuthStatus.Approved, auth.Status);
+        }
     }
 }

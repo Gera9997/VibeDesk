@@ -94,6 +94,7 @@ namespace VibeDesk.Network
         public NetManager RawNetManager => _netClient;
         public int LocalPort => _netClient.LocalPort;
         public int InterfaceIndex { get; set; } = -1;
+        public bool AllowReverseConnect { get; set; } = true;
         public IPEndPoint? DiscoveredStunEndPoint => _stunTracker.DiscoveredEndPoint;
         public StunNatReport? LatestNatReport => _stunTracker.LatestReport;
 
@@ -180,6 +181,20 @@ namespace VibeDesk.Network
                     }
                 }
                 catch { }
+            };
+
+            _listener.ConnectionRequestEvent += request =>
+            {
+                if (AllowReverseConnect && (_connectRaceActive || _serverPeer == null))
+                {
+                    var peer = request.AcceptIfKey(VibeHost.ConnectionKey);
+                    if (peer != null && _connectRaceActive)
+                    {
+                        _racePeers[peer] = 1;
+                    }
+                    return;
+                }
+                request.Reject();
             };
 
             _reassembler = new FrameReassembler();
