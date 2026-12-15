@@ -952,11 +952,17 @@ namespace VibeDesk.Network
             }
         }
 
-        public void Punch(IPEndPoint target, string deviceId = "", int portStep = 0)
+        /// <summary>
+        /// Sends UDP NAT hole-punch packets toward a host endpoint.
+        /// Fans across neighboring ports only when symmetric NAT or port stepping is indicated.
+        /// </summary>
+        public void Punch(IPEndPoint target, string deviceId = "", int portStep = 0, bool isSymmetric = false)
         {
             if (!_netClient.IsRunning) return;
             byte[] packet = PacketBuilder.CreatePunch(deviceId);
-            StunResolver.SendPunchBurst(_netClient, target, packet, portStep, radius: 3);
+            bool expand = isSymmetric || portStep != 0;
+            int radius = expand ? 2 : 0;
+            StunResolver.SendPunchBurst(_netClient, target, packet, expand ? portStep : 0, radius);
         }
 
         public void SendVideoNack(uint frameId, ReadOnlyMemory<ushort> missingChunkIndices)

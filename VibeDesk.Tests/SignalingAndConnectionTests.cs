@@ -575,5 +575,97 @@ namespace VibeDesk.Tests
             var auth = await client.AuthenticateAsync(AuthMode.Interactive, null, 4000);
             Assert.AreEqual(AuthStatus.Approved, auth.Status);
         }
+
+        [TestMethod]
+        public async Task TestConeNatPunchTargetsExactPortOnlyWithoutAdjacentSpillover()
+        {
+            using var targetSock = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            int targetPort = ((IPEndPoint)targetSock.Client.LocalEndPoint!).Port;
+
+            // Bind adjacent port - 1 to ensure Cone NAT mode does not spray packets onto neighboring ports
+            UdpClient? neighborSock = null;
+            try
+            {
+                neighborSock = new UdpClient(new IPEndPoint(IPAddress.Loopback, targetPort - 1));
+            }
+            catch
+            {
+                // If targetPort - 1 happens to be busy, bind targetPort + 1 instead
+                neighborSock = new UdpClient(new IPEndPoint(IPAddress.Loopback, targetPort + 1));
+            }
+
+            using (neighborSock)
+            {
+                int neighborPort = ((IPEndPoint)neighborSock.Client.LocalEndPoint!).Port;
+                using var host = new VibeHost(15912);
+                host.DeviceId = "CONEHOST1";
+                Assert.IsTrue(host.Start(targetFps: 30, jpegQuality: 50, scale: 0.5f));
+
+                int neighborHits = 0;
+                using var cts = new System.Threading.CancellationTokenSource(1200);
+                var neighborListen = Task.Run(async () =>
+                {
+                    try
+                    {
+                        while (!cts.Token.IsCancellationRequested)
+                        {
+                            await neighborSock.ReceiveAsync(cts.Token);
+                            neighborHits++;
+                        }
+                    }
+                    catch { }
+                });
+
+                host.PunchNat(new IPEndPoint(IPAddress.Loopback, targetPort), portStep: 0, isSymmetric: false);
+                var recvTask = targetSock.ReceiveAsync();
+                var done = await Task.WhenAny(recvTask, Task.Delay(1000));
+                Assert.AreEqual(recvTask, done, "Exact Cone NAT target port must receive the punch packet");
+                Assert.AreEqual((byte)PacketType.VibePunch, recvTask.Result.Buffer[0]);
+
+                await Task.Delay(150);
+                cts.Cancel();
+                await neighborListen;
+                Assert.AreEqual(0, neighborHits, $"Cone NAT punch must NOT spill onto adjacent port {neighborPort}");
+
+                // Symmetric mode should fan out and reach the neighboring port too
+                int symHits = 0;
+                using var cts2 = new System.Threading.CancellationTokenSource(1200);
+                var symListen = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await neighborSock.ReceiveAsync(cts2.Token);
+                        symHits++;
+                    }
+                    catch { }
+                });
+
+                host.PunchNat(new IPEndPoint(IPAddress.Loopback, targetPort), portStep: 0, isSymmetric: true);
+                await Task.WhenAny(symListen, Task.Delay(600));
+                cts2.Cancel();
+                await symListen;
+                Assert.IsTrue(symHits >= 1, "Symmetric NAT punch mode should probe adjacent ports");
+            }
+        }
+
+        [TestMethod]
+        public void TestApplySocketOptionsResolvesInheritedUdpSocketWithoutThrowing()
+        {
+            var listener = new EventBasedNetListener();
+            var net = new NetManager(listener) { IPv6Enabled = true };
+            Assert.IsTrue(net.Start(IPAddress.Loopback, IPAddress.IPv6Any, 0));
+            try
+            {
+                StunResolver.ApplySocketOptions(net, 0);
+                var field = typeof(LiteNetManager).GetField("_udpSocketv4", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+                var sock = field?.GetValue(net) as Socket;
+                Assert.IsNotNull(sock);
+                Assert.AreEqual(ProtocolConstants.SocketBufferSize, sock!.ReceiveBufferSize);
+            }
+            finally
+            {
+                net.Stop();
+            }
+        }
     }
 }

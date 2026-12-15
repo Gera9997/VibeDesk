@@ -1219,12 +1219,18 @@ namespace VibeDesk.Network
             }
         }
 
-        public void PunchNat(IPEndPoint target, int portStep = 0)
+        /// <summary>
+        /// Sends UDP NAT hole-punch packets toward a connecting client endpoint.
+        /// Fans across neighboring ports only when symmetric NAT or port stepping is indicated.
+        /// </summary>
+        public void PunchNat(IPEndPoint target, int portStep = 0, bool isSymmetric = false)
         {
             if (!_netServer.IsRunning) return;
 
             byte[] punch = PacketBuilder.CreatePunch(DeviceId);
-            StunResolver.SendPunchBurst(_netServer, target, punch, portStep, radius: 3);
+            bool expand = isSymmetric || portStep != 0;
+            int radius = expand ? 2 : 0;
+            StunResolver.SendPunchBurst(_netServer, target, punch, expand ? portStep : 0, radius);
         }
 
         public void SendClipboard(string text)

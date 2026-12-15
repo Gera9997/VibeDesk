@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
@@ -10,6 +11,7 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -242,7 +244,7 @@ namespace VibeDesk
         private StunNatReport? _stunNatReport;
         private IPAddress? _httpPublicIp;
         private int _mappedUpnpExternalPort;
-        private IPEndPoint? _lastPunchReceivedFrom;
+        private readonly ConcurrentDictionary<string, (CancellationTokenSource Cts, Task LoopTask)> _activeHostPunches = new();
         private string _myLocalIp = "127.0.0.1";
         private string _myLocalIpv6 = string.Empty;
         private int _myInterfaceIndex = -1;
@@ -328,11 +330,6 @@ namespace VibeDesk
                     AppendLog(alert);
                     VibeMessageBox.Show(this, alert, "Безопасность", MessageBoxButton.OK, MessageBoxImage.Warning);
                 });
-            };
-
-            _host.OnPunchReceived += ep =>
-            {
-                _lastPunchReceivedFrom = ep;
             };
 
             Loaded += MainWindow_Loaded;
@@ -531,6 +528,11 @@ namespace VibeDesk
                 NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
                 _networkChangeDebounceCts?.Cancel();
                 _networkChangeDebounceCts?.Dispose();
+                foreach (var kv in _activeHostPunches)
+                {
+                    try { kv.Value.Cts.Cancel(); } catch { }
+                }
+                _activeHostPunches.Clear();
                 SaveRecentConnections();
                 _appSettings.Save();
                 _trayManager?.Dispose();
@@ -958,60 +960,18 @@ namespace VibeDesk
                 {
                     AppendLog($"📩 Получен подписанный запрос на сеанс от пира ID {FormatId(clientReq.DeviceId)}");
                     AppendLog($"   -> Клиент локальный IP: {clientReq.LocalIp}:{clientReq.LocalPort}");
+                    if (!string.IsNullOrEmpty(clientReq.PhysicalPublicIp))
+                    {
+                        AppendLog($"   -> Клиент STUN IP: {clientReq.PhysicalPublicIp}:{clientReq.PhysicalPublicPort}" +
+                                  (clientReq.NatIsSymmetric ? $" (SymNAT step={clientReq.NatPortStep})" : ""));
+                    }
                     AppendLog($"   -> Клиент публичный IP: {clientReq.PublicIp}:{clientReq.PublicPort}" +
                               (!string.IsNullOrEmpty(clientReq.Ipv6Ip) ? $", IPv6: [{clientReq.Ipv6Ip}]:{clientReq.Ipv6Port}" : "") +
                               (clientReq.NatIsSymmetric ? $" (SymNAT step={clientReq.NatPortStep})" : ""));
                 });
 
-                // Build deduplicated punch targets (IPv6 + STUN v4 + Public/HTTP + default port + LAN)
-                var punchTargets = new List<(IPEndPoint Endpoint, int PortStep)>();
-                var seenTargets = new HashSet<IPEndPoint>();
-
-                void AddPunchTarget(string ipStr, int port, int step)
-                {
-                    if (!IPAddress.TryParse(ipStr, out var parsed) || port <= 0 || port > 65535)
-                        return;
-                    var ep = StunResolver.NormalizeEndPoint(new IPEndPoint(parsed, port));
-                    if (seenTargets.Add(ep))
-                        punchTargets.Add((ep, step));
-                }
-
-                AddPunchTarget(clientReq.Ipv6Ip, clientReq.Ipv6Port > 0 ? clientReq.Ipv6Port : VibeClient.DefaultClientPort, 0);
-                AddPunchTarget(clientReq.PhysicalPublicIp, clientReq.PhysicalPublicPort, clientReq.NatPortStep);
-                AddPunchTarget(clientReq.PublicIp, clientReq.PublicPort, clientReq.NatPortStep);
-                AddPunchTarget(clientReq.PublicIp, VibeClient.DefaultClientPort, 0);
-                AddPunchTarget(clientReq.LocalIp, clientReq.LocalPort, 0);
-
-                if (punchTargets.Count > 0 && _rateLimiter.TryAcquirePunchSlot())
-                {
-                    _ = Task.Run(async () =>
-                    {
-                        try
-                        {
-                            using var punchCts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
-                            while (!punchCts.Token.IsCancellationRequested && !_host.HasClient)
-                            {
-                                foreach (var (ep, step) in punchTargets)
-                                {
-                                    _host.PunchNat(ep, step);
-                                }
-                                try { await Task.Delay(70, punchCts.Token); } catch { break; }
-                            }
-                        }
-                        finally
-                        {
-                            _rateLimiter.ReleasePunchSlot();
-                        }
-                    });
-                    _ = Dispatcher.InvokeAsync(() => AppendLog($"🥊 [Хост] Запущен встречный UDP-punch по адресам клиента ({punchTargets.Count} эндпоинтов)..."));
-                }
-                else if (punchTargets.Count > 0)
-                {
-                    _ = Dispatcher.InvokeAsync(() => AppendLog("🛡️ [RateLimit] Достигнут лимит одновременных UDP-punch сессий."));
-                }
-
-                // Use fresh active-socket STUN report if updated within 20s; otherwise quick 900ms refresh
-                StunNatReport? report = _host.GetFreshStunReport(TimeSpan.FromSeconds(20));
+                // Resolve host STUN + HTTP endpoints FIRST so responseInfo goes over MQTT before PunchNat blasts client's NAT
+                StunNatReport? report = _host.GetFreshStunReport(TimeSpan.FromSeconds(30));
                 IPAddress? httpIp = _httpPublicIp;
 
                 if (report == null)
@@ -1052,6 +1012,70 @@ namespace VibeDesk
                     _httpPublicIp!.ToString() != responseInfo.PhysicalPublicIp)
                 {
                     _ = Dispatcher.InvokeAsync(() => AppendLog($"ℹ️ [VPN] HTTP IP={_httpPublicIp}, UDP STUN={responseInfo.PhysicalPublicIp}. Передаём оба адреса клиенту."));
+                }
+
+                // Build deduplicated punch targets (IPv6 + STUN v4 + Public/HTTP + LAN)
+                var punchTargets = new List<(IPEndPoint Endpoint, int PortStep, bool IsSymmetric)>();
+                var seenTargets = new HashSet<IPEndPoint>();
+
+                void AddPunchTarget(string ipStr, int port, int step, bool sym)
+                {
+                    if (!IPAddress.TryParse(ipStr, out var parsed) || port <= 0 || port > 65535)
+                        return;
+                    var ep = StunResolver.NormalizeEndPoint(new IPEndPoint(parsed, port));
+                    bool isSymTarget = !IsPrivateIp(ep.Address) && (sym || step != 0);
+                    if (seenTargets.Add(ep))
+                        punchTargets.Add((ep, isSymTarget ? step : 0, isSymTarget));
+                }
+
+                AddPunchTarget(clientReq.Ipv6Ip, clientReq.Ipv6Port > 0 ? clientReq.Ipv6Port : VibeClient.DefaultClientPort, 0, false);
+                AddPunchTarget(clientReq.PhysicalPublicIp, clientReq.PhysicalPublicPort, clientReq.NatPortStep, clientReq.NatIsSymmetric);
+                AddPunchTarget(clientReq.PublicIp, clientReq.PublicPort, clientReq.NatPortStep, clientReq.NatIsSymmetric);
+                if (clientReq.PublicPort <= 0 || clientReq.NatIsSymmetric)
+                {
+                    AddPunchTarget(clientReq.PublicIp, VibeClient.DefaultClientPort, 0, clientReq.NatIsSymmetric);
+                }
+                AddPunchTarget(clientReq.LocalIp, clientReq.LocalPort, 0, false);
+
+                string punchClientKey = DeviceIdentity.NormalizeVibeId(clientReq.DeviceId);
+                if (_activeHostPunches.TryRemove(punchClientKey, out var oldPunch))
+                {
+                    try { oldPunch.Cts.Cancel(); } catch { }
+                    try { await Task.WhenAny(oldPunch.LoopTask, Task.Delay(150)); } catch { }
+                }
+
+                if (punchTargets.Count > 0 && _rateLimiter.TryAcquirePunchSlot())
+                {
+                    var punchCts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                    Task loopTask = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            // Brief head start so MQTT responseInfo reaches the client before host UDP punches hit client NAT
+                            try { await Task.Delay(120, punchCts.Token); } catch { return; }
+
+                            while (!punchCts.Token.IsCancellationRequested && !_host.HasClient)
+                            {
+                                foreach (var (ep, step, sym) in punchTargets)
+                                {
+                                    _host.PunchNat(ep, step, sym);
+                                }
+                                try { await Task.Delay(100, punchCts.Token); } catch { break; }
+                            }
+                        }
+                        finally
+                        {
+                            _activeHostPunches.TryRemove(punchClientKey, out _);
+                            _rateLimiter.ReleasePunchSlot();
+                            try { punchCts.Dispose(); } catch { }
+                        }
+                    });
+                    _activeHostPunches[punchClientKey] = (punchCts, loopTask);
+                    _ = Dispatcher.InvokeAsync(() => AppendLog($"🥊 [Хост] Запущен встречный UDP-punch по адресам клиента ({punchTargets.Count} эндпоинтов)..."));
+                }
+                else if (punchTargets.Count > 0)
+                {
+                    _ = Dispatcher.InvokeAsync(() => AppendLog("🛡️ [RateLimit] Достигнут лимит одновременных UDP-punch сессий."));
                 }
 
                 return responseInfo;
@@ -1147,6 +1171,130 @@ namespace VibeDesk
             return result;
         }
 
+        private VibeClient CreateConfiguredClient(string targetHostId, int preferredPort, int interfaceIndex, Action<IPEndPoint> onClientPunch)
+        {
+            var client = new VibeClient(_identity)
+            {
+                ExpectedHostVibeId = targetHostId,
+                InterfaceIndex = interfaceIndex
+            };
+            client.Start(preferredPort);
+            client.OnStatusChanged += status => Dispatcher.InvokeAsync(() => AppendLog($"[Клиент] {status}"));
+            client.OnPunchReceived += ep =>
+            {
+                var norm = StunResolver.NormalizeEndPoint(ep);
+                onClientPunch(norm);
+                client.TryAddParallelTarget(norm);
+            };
+            client.OnPunchAckReceived += ep =>
+            {
+                var norm = StunResolver.NormalizeEndPoint(ep);
+                onClientPunch(norm);
+                client.TryAddParallelTarget(norm);
+            };
+            client.OnMitmWarning += warn => Dispatcher.InvokeAsync(() =>
+                VibeMessageBox.Show(this, warn, "Предупреждение безопасности", MessageBoxButton.OK, MessageBoxImage.Error));
+            return client;
+        }
+
+        private PeerEndpointInfo BuildClientEndpointInfo(VibeClient client, StunNatReport? report, IPAddress? httpIp)
+        {
+            int clientLocalPort = client.LocalPort > 0 ? client.LocalPort : VibeClient.DefaultClientPort;
+            string cStunIp = report?.Ipv4EndPoint != null
+                ? StunResolver.NormalizeAddress(report.Ipv4EndPoint.Address).ToString()
+                : "";
+            int cStunPort = report?.Ipv4EndPoint?.Port ?? 0;
+            string cHttpStr = httpIp != null ? StunResolver.NormalizeAddress(httpIp).ToString() : "";
+            string cPubIp = !string.IsNullOrEmpty(cHttpStr) ? cHttpStr : cStunIp;
+            int cPubPort = (!string.IsNullOrEmpty(cHttpStr) && cHttpStr != cStunIp)
+                ? clientLocalPort
+                : (cStunPort > 0 ? cStunPort : clientLocalPort);
+            string cV6Ip = report?.Ipv6EndPoint != null
+                ? StunResolver.NormalizeAddress(report.Ipv6EndPoint.Address).ToString()
+                : _myLocalIpv6;
+            int cV6Port = report?.Ipv6EndPoint != null && report.Ipv6EndPoint.Port > 0
+                ? report.Ipv6EndPoint.Port
+                : clientLocalPort;
+
+            return new PeerEndpointInfo
+            {
+                DeviceId = _myDeviceId,
+                PublicIp = cPubIp,
+                PublicPort = cPubPort,
+                PhysicalPublicIp = cStunIp,
+                PhysicalPublicPort = cStunPort,
+                LocalIp = _myLocalIp,
+                LocalPort = clientLocalPort,
+                Ipv6Ip = cV6Ip,
+                Ipv6Port = cV6Port,
+                NatIsSymmetric = report?.IsSymmetric ?? false,
+                NatPortStep = report?.PortStep ?? 0
+            };
+        }
+
+        private static string FormatEndpointLabel(PeerEndpointInfo info)
+        {
+            if (!string.IsNullOrEmpty(info.PhysicalPublicIp) && info.PhysicalPublicPort > 0)
+                return $"{info.PhysicalPublicIp}:{info.PhysicalPublicPort}";
+            if (!string.IsNullOrEmpty(info.PublicIp) && info.PublicPort > 0)
+                return $"{info.PublicIp}:{info.PublicPort}";
+            return $"{info.LocalIp}:{info.LocalPort}";
+        }
+
+        private async Task<bool> RunClientPunchAndConnectAsync(
+            VibeClient client,
+            PeerEndpointInfo hostInfo,
+            int timeoutMs,
+            Func<(IPEndPoint? LastPunch, DateTime LastPunchUtc)> getClientPunchState)
+        {
+            bool isLocal = IsDirectLanAccessible(hostInfo);
+            var (initialPunch, _) = getClientPunchState();
+            var candidates = BuildClientCandidateEndpoints(hostInfo, initialPunch, isLocal);
+            var raceTargets = candidates.Select(c => c.Endpoint).ToList();
+            var punchOnlyTargets = candidates
+                .Where(c => !c.IsPredictedExtra && (isLocal || !IsPrivateIp(c.Endpoint.Address)))
+                .ToList();
+            if (punchOnlyTargets.Count == 0)
+            {
+                punchOnlyTargets = candidates.Where(c => !c.IsPredictedExtra).ToList();
+            }
+
+            using var clientPunchCts = new CancellationTokenSource(TimeSpan.FromSeconds(Math.Max(6, (timeoutMs / 1000) + 4)));
+            _ = Task.Run(async () =>
+            {
+                while (!clientPunchCts.Token.IsCancellationRequested && !client.IsConnected)
+                {
+                    foreach (var c in punchOnlyTargets)
+                    {
+                        bool isSym = !IsPrivateIp(c.Endpoint.Address) && (hostInfo.NatIsSymmetric || hostInfo.NatPortStep != 0 || c.PortStep != 0);
+                        client.Punch(c.Endpoint, _myDeviceId, isSym ? c.PortStep : 0, isSym);
+                    }
+                    try { await Task.Delay(100, clientPunchCts.Token); } catch { break; }
+                }
+            });
+
+            AppendLog($"🚀 Параллельный ICE/P2P поиск канала по {raceTargets.Count} адресам...");
+            DateTime raceStartUtc = DateTime.UtcNow;
+            bool connected = await client.ConnectParallelAsync(raceTargets, timeoutMs: timeoutMs);
+
+            if (!connected)
+            {
+                var (latestPunch, latestPunchUtc) = getClientPunchState();
+                if (latestPunch != null)
+                {
+                    var punchEp = StunResolver.NormalizeEndPoint(latestPunch);
+                    if (!raceTargets.Contains(punchEp) || latestPunchUtc > raceStartUtc.AddSeconds(1))
+                    {
+                        AppendLog($"🎯 Подключение по входящему UDP Punch: {punchEp}...");
+                        connected = await TryConnectAsync(client, punchEp.Address.ToString(), punchEp.Port, timeoutMs: 2500);
+                    }
+                }
+            }
+
+            clientPunchCts.Cancel();
+            return connected;
+        }
+
         private async Task ConnectToTargetAsync(string target)
         {
             target = (target ?? string.Empty).Trim();
@@ -1159,7 +1307,6 @@ namespace VibeDesk
             if (!BtnConnect.IsEnabled) return;
 
             BtnConnect.IsEnabled = false;
-            _lastPunchReceivedFrom = null;
             string normalizedId = DeviceIdentity.NormalizeVibeId(target);
             bool isCryptoId = DeviceIdentity.IsValidVibeId(normalizedId);
             AppendLog($"\n--- Запуск подключения к: {(isCryptoId ? FormatId(normalizedId) : target)} ---");
@@ -1181,27 +1328,21 @@ namespace VibeDesk
                     // 1. Обновляем локальный IP без дублирования неизменившихся логов
                     FindRealLocalIp(logOnlyIfChanged: true);
 
+                    // Only updated by client.OnPunchReceived / client.OnPunchAckReceived (never _host)
+                    IPEndPoint? clientLastPunchFrom = null;
+                    DateTime clientLastPunchUtc = DateTime.MinValue;
+                    int clientPunchCount = 0;
+
+                    void RecordClientPunch(IPEndPoint ep)
+                    {
+                        clientLastPunchFrom = ep;
+                        clientLastPunchUtc = DateTime.UtcNow;
+                        Interlocked.Increment(ref clientPunchCount);
+                    }
+
                     // 2. Сразу запускаем dual-stack клиентский сокет (STUN идет с реального живого сокета!)
-                    var client = new VibeClient(_identity);
+                    var client = CreateConfiguredClient(target, VibeClient.DefaultClientPort, _myInterfaceIndex, RecordClientPunch);
                     activeClient = client;
-                    client.ExpectedHostVibeId = target;
-                    client.InterfaceIndex = _myInterfaceIndex;
-                    client.Start(VibeClient.DefaultClientPort);
-                    client.OnStatusChanged += status => Dispatcher.InvokeAsync(() => AppendLog($"[Клиент] {status}"));
-                    client.OnPunchReceived += ep =>
-                    {
-                        var norm = StunResolver.NormalizeEndPoint(ep);
-                        _lastPunchReceivedFrom = norm;
-                        client.TryAddParallelTarget(norm);
-                    };
-                    client.OnPunchAckReceived += ep =>
-                    {
-                        var norm = StunResolver.NormalizeEndPoint(ep);
-                        _lastPunchReceivedFrom = norm;
-                        client.TryAddParallelTarget(norm);
-                    };
-                    client.OnMitmWarning += warn => Dispatcher.InvokeAsync(() =>
-                        VibeMessageBox.Show(this, warn, "Предупреждение безопасности", MessageBoxButton.OK, MessageBoxImage.Error));
 
                     // 3. Параллельно: LAN Broadcast + STUN с активного сокета + HTTP IP fallback
                     var lanDiscoveryTask = LanDiscovery.DiscoverHostAsync(target, _myLocalIp, timeoutMs: 1000);
@@ -1234,10 +1375,12 @@ namespace VibeDesk
                         AppendLog("📡 В домашней сети хост не ответил на бродкаст, ожидание глобального сервера...");
                     }
 
+                    bool usedOsRoutePreSignal = false;
                     var clientReport = clientStunTask.Result;
                     if (clientReport.PrimaryEndPoint == null && client.InterfaceIndex > 0)
                     {
                         AppendLog("ℹ️ [STUN Клиент] Повтор STUN через системную маршрутизацию (OS route)...");
+                        usedOsRoutePreSignal = true;
                         client.UpdateInterfaceIndex(0);
                         clientReport = await client.QueryStunReportOverActiveSocketAsync(timeoutMs: 1000, waitForMultiple: true);
                     }
@@ -1253,49 +1396,17 @@ namespace VibeDesk
                         _httpPublicIp ??= StunResolver.NormalizeAddress(clientHttpIp);
                     }
 
-                    int clientLocalPort = client.LocalPort > 0 ? client.LocalPort : VibeClient.DefaultClientPort;
-                    string cStunIp = clientReport.Ipv4EndPoint != null
-                        ? StunResolver.NormalizeAddress(clientReport.Ipv4EndPoint.Address).ToString()
-                        : "";
-                    int cStunPort = clientReport.Ipv4EndPoint?.Port ?? 0;
-                    string cHttpStr = clientHttpIp != null ? StunResolver.NormalizeAddress(clientHttpIp).ToString() : "";
-                    string cPubIp = !string.IsNullOrEmpty(cHttpStr) ? cHttpStr : cStunIp;
-                    int cPubPort = (!string.IsNullOrEmpty(cHttpStr) && cHttpStr != cStunIp)
-                        ? clientLocalPort
-                        : (cStunPort > 0 ? cStunPort : clientLocalPort);
-                    string cV6Ip = clientReport.Ipv6EndPoint != null
-                        ? StunResolver.NormalizeAddress(clientReport.Ipv6EndPoint.Address).ToString()
-                        : _myLocalIpv6;
-                    int cV6Port = clientReport.Ipv6EndPoint != null && clientReport.Ipv6EndPoint.Port > 0
-                        ? clientReport.Ipv6EndPoint.Port
-                        : clientLocalPort;
-
-                    var myInfo = new PeerEndpointInfo
-                    {
-                        DeviceId = _myDeviceId,
-                        PublicIp = cPubIp,
-                        PublicPort = cPubPort,
-                        PhysicalPublicIp = cStunIp,
-                        PhysicalPublicPort = cStunPort,
-                        LocalIp = _myLocalIp,
-                        LocalPort = clientLocalPort,
-                        Ipv6Ip = cV6Ip,
-                        Ipv6Port = cV6Port,
-                        NatIsSymmetric = clientReport.IsSymmetric,
-                        NatPortStep = clientReport.PortStep
-                    };
-
-                    string advertisedEp = !string.IsNullOrEmpty(cStunIp) ? $"{cStunIp}:{cStunPort}" : $"{cPubIp}:{cPubPort}";
-                    AppendLog($"📤 Запрос хосту через защищённый сигналинг (клиентский сокет: {advertisedEp})...");
+                    var myInfo = BuildClientEndpointInfo(client, clientReport, clientHttpIp);
+                    AppendLog($"📤 Запрос хосту через защищённый сигналинг (клиентский сокет: {FormatEndpointLabel(myInfo)})...");
                     var hostInfo = await _signaling.RequestHostEndpointsAsync(target, myInfo, timeoutMs: 8500);
 
                     if (hostInfo == null)
                     {
-                        if (_lastPunchReceivedFrom != null)
+                        if (clientLastPunchFrom != null)
                         {
-                            string punchEp = $"{_lastPunchReceivedFrom.Address}:{_lastPunchReceivedFrom.Port}";
-                            AppendLog($"🎯 Сигнальный ответ через брокер задержался, но обнаружен живой встречный UDP-канал: {punchEp}! Подключение...");
-                            bool punchConnected = await TryConnectAsync(client, _lastPunchReceivedFrom.Address.ToString(), _lastPunchReceivedFrom.Port, timeoutMs: 3500);
+                            string punchEp = $"{clientLastPunchFrom.Address}:{clientLastPunchFrom.Port}";
+                            AppendLog($"🎯 Сигнальный ответ через брокер задержался, но клиентский сокет получил встречный UDP-канал: {punchEp}! Подключение...");
+                            bool punchConnected = await TryConnectAsync(client, clientLastPunchFrom.Address.ToString(), clientLastPunchFrom.Port, timeoutMs: 3500);
                             if (punchConnected)
                             {
                                 sessionOpened = await CompleteClientAuthAndOpenSessionAsync(client, target);
@@ -1326,50 +1437,74 @@ namespace VibeDesk
                         AppendLog($"   -> Внешний IP хоста: {hostInfo.PublicIp}:{hostInfo.PublicPort}");
                     }
 
-                    bool isLocal = IsDirectLanAccessible(hostInfo);
-                    var candidates = BuildClientCandidateEndpoints(hostInfo, _lastPunchReceivedFrom, isLocal);
-                    var raceTargets = candidates.Select(c => c.Endpoint).ToList();
-                    var punchOnlyTargets = candidates.Where(c => !c.IsPredictedExtra).ToList();
+                    bool connected = await RunClientPunchAndConnectAsync(
+                        client,
+                        hostInfo,
+                        timeoutMs: 6500,
+                        () => (clientLastPunchFrom, clientLastPunchUtc));
 
-                    using var clientPunchCts = new CancellationTokenSource(TimeSpan.FromSeconds(11));
-                    _ = Task.Run(async () =>
+                    // Phase 2: Try OS route if it changes external endpoint, OR switch to a fresh ephemeral client port + re-signal
+                    if (!connected)
                     {
-                        while (!clientPunchCts.Token.IsCancellationRequested && !client.IsConnected)
+                        int phase1Punches = Volatile.Read(ref clientPunchCount);
+                        AppendLog(phase1Punches == 0
+                            ? $"ℹ️ [Диагностика] На порт клиента {myInfo.LocalPort} ({FormatEndpointLabel(myInfo)}) не пришло ни одного UDP-пакета от хоста."
+                            : $"ℹ️ [Диагностика] Клиент получил {phase1Punches} UDP-пакетов (последний от {clientLastPunchFrom}), но рукопожатие не завершилось.");
+
+                        bool triedPhase2 = false;
+                        if (!usedOsRoutePreSignal && client.InterfaceIndex > 0)
                         {
-                            foreach (var c in punchOnlyTargets)
+                            client.UpdateInterfaceIndex(0);
+                            var osReport = await client.QueryStunReportOverActiveSocketAsync(timeoutMs: 1100, waitForMultiple: true);
+                            var osInfo = BuildClientEndpointInfo(client, osReport, clientHttpIp);
+                            bool osEndpointChanged =
+                                (!string.IsNullOrEmpty(osInfo.PhysicalPublicIp) &&
+                                 (osInfo.PhysicalPublicIp != myInfo.PhysicalPublicIp || osInfo.PhysicalPublicPort != myInfo.PhysicalPublicPort)) ||
+                                (!string.IsNullOrEmpty(osInfo.Ipv6Ip) &&
+                                 (osInfo.Ipv6Ip != myInfo.Ipv6Ip || osInfo.Ipv6Port != myInfo.Ipv6Port));
+
+                            if (osEndpointChanged)
                             {
-                                client.Punch(c.Endpoint, _myDeviceId, c.PortStep);
-                            }
-                            try { await Task.Delay(65, clientPunchCts.Token); } catch { break; }
-                        }
-                    });
-
-                    AppendLog($"🚀 Параллельный ICE/P2P поиск канала по {raceTargets.Count} адресам...");
-                    bool connected = await client.ConnectParallelAsync(raceTargets, timeoutMs: 7000);
-
-                    if (!connected && _lastPunchReceivedFrom != null)
-                    {
-                        var punchEp = StunResolver.NormalizeEndPoint(_lastPunchReceivedFrom);
-                        AppendLog($"🎯 Подключение по входящему UDP Punch: {punchEp}...");
-                        connected = await TryConnectAsync(client, punchEp.Address.ToString(), punchEp.Port, timeoutMs: 3000);
-                    }
-
-                    if (!connected && client.InterfaceIndex > 0)
-                    {
-                        AppendLog("ℹ️ [Сеть] Повтор параллельного подключения через системную маршрутизацию (OS route)...");
-                        client.UpdateInterfaceIndex(0);
-                        if (_lastPunchReceivedFrom != null)
-                        {
-                            var punchEp = StunResolver.NormalizeEndPoint(_lastPunchReceivedFrom);
-                            if (!raceTargets.Contains(punchEp))
-                            {
-                                raceTargets.Insert(0, punchEp);
+                                triedPhase2 = true;
+                                AppendLog($"ℹ️ [OS route] Обнаружен альтернативный маршрут STUN: {FormatEndpointLabel(osInfo)}. Повтор сигналинга и подключения...");
+                                var osHostInfo = await _signaling.RequestHostEndpointsAsync(target, osInfo, timeoutMs: 4500);
+                                connected = await RunClientPunchAndConnectAsync(
+                                    client,
+                                    osHostInfo ?? hostInfo,
+                                    timeoutMs: 5000,
+                                    () => (clientLastPunchFrom, clientLastPunchUtc));
                             }
                         }
-                        connected = await client.ConnectParallelAsync(raceTargets, timeoutMs: 3500);
-                    }
 
-                    clientPunchCts.Cancel();
+                        if (!connected && !triedPhase2)
+                        {
+                            int retryIfIndex = usedOsRoutePreSignal ? 0 : _myInterfaceIndex;
+                            AppendLog($"🔄 [Сеть] Пробуем свежий эфемерный порт вместо {myInfo.LocalPort} ({FormatEndpointLabel(myInfo)}) с повторным сигналингом...");
+
+                            clientLastPunchFrom = null;
+                            clientLastPunchUtc = DateTime.MinValue;
+                            clientPunchCount = 0;
+
+                            var oldClient = client;
+                            client = CreateConfiguredClient(target, preferredPort: 0, interfaceIndex: retryIfIndex, RecordClientPunch);
+                            activeClient = client;
+                            try { oldClient.Dispose(); } catch { }
+
+                            var retryReport = await client.QueryStunReportOverActiveSocketAsync(timeoutMs: 1100, waitForMultiple: true);
+                            if (retryReport.PrimaryEndPoint != null)
+                            {
+                                AppendLog($"🌐 [STUN Клиент #2] {retryReport.Message}");
+                            }
+
+                            var retryInfo = BuildClientEndpointInfo(client, retryReport, clientHttpIp);
+                            var retryHostInfo = await _signaling.RequestHostEndpointsAsync(target, retryInfo, timeoutMs: 4500);
+                            connected = await RunClientPunchAndConnectAsync(
+                                client,
+                                retryHostInfo ?? hostInfo,
+                                timeoutMs: 5500,
+                                () => (clientLastPunchFrom, clientLastPunchUtc));
+                        }
+                    }
 
                     if (connected)
                     {
@@ -1378,11 +1513,15 @@ namespace VibeDesk
                     }
                     else
                     {
+                        int totalPunches = Volatile.Read(ref clientPunchCount);
                         AppendLog("❌ Не удалось установить прямое соединение.");
+                        AppendLog(totalPunches == 0
+                            ? "   📡 На клиентский сокет не пришёл ни один встречный UDP Punch: на домашнем NAT/VPN блокируется входящий поток к клиентскому порту либо хост/офисный NAT режет исходящие/входящие."
+                            : $"   📡 Клиент получил {totalPunches} UDP Punch от хоста ({clientLastPunchFrom}), но LiteNetLib handshake не прошёл — вероятна блокировка входящего трафика на стороне удалённого хоста/брандмауэра.");
                         AppendLog("   Диагностика:");
                         AppendLog("   1. Если ПК в одной квартире: проверьте, что оба в одной Wi-Fi сети.");
                         AppendLog("   2. На удаленном ПК нажмите кнопку '🛡️ Брандмауэр' для снятия блокировки Windows.");
-                        AppendLog("   3. Если используется VPN/прокси или строгий Symmetric NAT у мобильного оператора: возможна блокировка входящего UDP.");
+                        AppendLog("   3. Если используется VPN/прокси или строгий корпоративный/мобильный NAT: возможна блокировка входящего UDP. Пришлите журнал с обоих ПК для проверки.");
                         VibeMessageBox.Show(this, $"Не удалось установить прямое соединение с удаленным ПК.\n\nПодробная диагностика выведена в журнале справа.", "VibeDesk", MessageBoxButton.OK, MessageBoxImage.Warning);
                     }
                     return;

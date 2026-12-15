@@ -524,7 +524,11 @@ namespace VibeDesk.Network.P2P
             {
                 foreach (string fieldName in new[] { "_udpSocketv4", "_udpSocketv6" })
                 {
-                    var field = typeof(NetManager).GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic);
+                    FieldInfo? field = null;
+                    for (Type? t = netManager.GetType(); t != null && field == null; t = t.BaseType)
+                    {
+                        field = t.GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly);
+                    }
                     if (field?.GetValue(netManager) is not Socket socket) continue;
 
                     try
@@ -549,6 +553,10 @@ namespace VibeDesk.Network.P2P
             catch { }
         }
 
+        /// <summary>
+        /// Sends UDP NAT hole-punch packets toward <paramref name="target"/>, fanning out
+        /// to neighboring/predicted ports only when symmetric NAT probing or positive radius is requested.
+        /// </summary>
         public static void SendPunchBurst(NetManager netManager, IPEndPoint target, byte[] packet, int portStep = 0, int radius = 3)
         {
             if (netManager == null || !netManager.IsRunning) return;
@@ -556,9 +564,9 @@ namespace VibeDesk.Network.P2P
 
             try
             {
-                if (target.Port > 1024 && target.Port < 65535)
+                if ((radius > 0 || portStep != 0) && target.Port > 1024 && target.Port < 65535)
                 {
-                    foreach (int p in BuildPredictedPortTargets(target.Port, portStep, radius))
+                    foreach (int p in BuildPredictedPortTargets(target.Port, portStep, Math.Max(0, radius)))
                     {
                         netManager.SendUnconnectedMessage(packet, p == target.Port ? target : new IPEndPoint(target.Address, p));
                     }

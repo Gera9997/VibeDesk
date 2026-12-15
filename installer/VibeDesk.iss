@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "2.0.6"
+  #define MyAppVersion "2.0.7"
 #endif
 #ifndef PublishDir
   #define PublishDir "..\publish"
@@ -41,7 +41,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "autostart"; Description: "Запускать VibeDesk при входе в Windows (свёрнутым в трей, без запроса UAC)"; GroupDescription: "Система:"
-Name: "firewall"; Description: "Разрешить VibeDesk в Брандмауэре Windows (UDP 15890)"; GroupDescription: "Система:"
+Name: "firewall"; Description: "Разрешить VibeDesk в Брандмауэре Windows (UDP 15890-15891)"; GroupDescription: "Система:"
 
 [Files]
 Source: "{#PublishDir}\VibeDesk.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -64,9 +64,11 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""VibeDesk UDP 15890"""; Flags: runhidden; Tasks: firewall
-Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""VibeDesk UDP 15890"" dir=in action=allow protocol=UDP localport=15890"; Flags: runhidden; Tasks: firewall
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""VibeDesk UDP Ports"""; Flags: runhidden; Tasks: firewall
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""VibeDesk UDP Ports"" dir=in action=allow protocol=UDP localport=15890-15891 profile=any edge=yes"; Flags: runhidden; Tasks: firewall
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""VibeDesk App"""; Flags: runhidden; Tasks: firewall
-Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""VibeDesk App"" dir=in action=allow program=""{app}\VibeDesk.exe"" enable=yes"; Flags: runhidden; Tasks: firewall
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""VibeDesk Application"""; Flags: runhidden; Tasks: firewall
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""VibeDesk Application"" dir=in action=allow program=""{app}\VibeDesk.exe"" enable=yes profile=any edge=yes"; Flags: runhidden; Tasks: firewall
 Filename: "schtasks"; Parameters: "/Create /TN ""VibeDeskAutoStart"" /TR ""\""{app}\VibeWatchdog.exe\"" --minimized"" /SC ONLOGON /RL HIGHEST /F"; Flags: runhidden; Tasks: autostart
 Filename: "{app}\VibeDesk.exe"; Description: "{cm:LaunchProgram,VibeDesk}"; Flags: nowait postinstall shellexec skipifsilent
 Filename: "{app}\VibeDesk.exe"; Flags: nowait postinstall shellexec skipifnotsilent
